@@ -41,6 +41,10 @@ class Processor:
 
     def process(self, data):
         h, value = parse(data)
+        # F1 25 emits trailing history/events with UID 0 when leaving a session.
+        # They repeat the completed history but have no telemetry identity.
+        if h.session == "0":
+            return
         if value is None:
             return
         if h.packet_id == 11 and value["car"] != h.player:

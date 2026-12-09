@@ -150,3 +150,15 @@ The suite covers wire decoding, player index, minute-based sector timing, invali
 - The native Windows/game/Swofty setup and two-device Wi-Fi path still need a real driving session. Synthetic tests do not establish compatibility with a particular mod configuration.
 
 See [docs/architecture.md](docs/architecture.md) for service boundaries and the next acceptance check.
+
+## Repair duplicate session-zero laps
+
+F1 25 can repeat its lap history with session UID `0` when leaving a session. The collector now ignores these packets. Older captures can have a duplicate unknown session with zero samples; the real session retains its telemetry.
+
+Stop the Windows collector and back up `data/collector` first. With the updated code, reprocess the original recording against the same collector database:
+
+```powershell
+uv run python -m pitwall.repair data/collector/20261209T004537.496066Z.pwr --driver "Olek"
+```
+
+Restart the collector with its normal command to deliver the queued correction. The repair keeps the collector identity and removes only its session-zero summaries. It does not delete the raw recording. Do not run the repair while the collector is recording.
