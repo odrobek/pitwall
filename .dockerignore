@@ -5,4 +5,8 @@ __pycache__
 data
 tests
 *.egg-info
-.env
+**/.env
+
+**/node_modules
+**/.next
+**/.env.*

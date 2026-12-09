@@ -13,6 +13,7 @@ data/
 /collector.zip
 
 /frontend/node_modules/
+/frontend/.next/
 
 .env.local
 .env.*.local

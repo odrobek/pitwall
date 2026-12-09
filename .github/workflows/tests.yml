@@ -23,4 +23,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: npm --prefix frontend ci
+      - run: npm run build
       - run: npm test

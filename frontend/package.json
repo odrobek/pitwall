@@ -2,14 +2,14 @@
   "name": "pitwall-dashboard",
   "private": true,
   "scripts": {
-    "build": "vite build"
+    "dev": "WATCHPACK_POLLING=500 next dev --webpack --port 8000",
+    "start": "next start --port 8000",
+    "build": "next build",
+    "test": "node --test server.test.mjs"
   },
   "dependencies": {
+    "next": "16.5.1",
     "react": "19.2.8",
     "react-dom": "19.2.8"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "6.3.1",
-    "vite": "8.4.2"
   }
 }

@@ -14,15 +14,17 @@ Use UDP **format 2026** with the F1 25: 2026 Season Pack. Format 2025 is also su
 
 ## 1. Start the Mac dashboard
 
-Install Node.js 24 or later. The built React dashboard is included in the repository.
+Install Node.js 24 or later. The Mac app uses Next.js.
 
-Copy `.env.example` to `.env` on the Mac and set both tokens. On Windows, create a `.env` containing the same `PITWALL_TOKEN`.
+Copy `.env.example` to `.env` on the Mac and set the three tokens. On Windows, create a `.env` containing the same `PITWALL_TOKEN`.
 
 ```bash
+npm --prefix frontend ci
+npm run build
 npm run start
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144` which is what mac said.
+Open [http://localhost:8000](http://localhost:8000) and enter the `PITWALL_DASHBOARD_TOKEN` from the Mac’s `.env`. The browser remembers it for the tab. Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144`. Replace it with your Mac’s address.
 
 ## 2. Start the Windows collector
 
@@ -67,7 +69,7 @@ Forwarding preserves the original UDP format. Each receiving tool must support t
 
 ## Try the complete path without F1 25
 
-For the demo, run the Node dashboard and the Python collector in two terminals. Install uv on the demo machine. Use the same token in both terminals. In the collector terminal:
+For the demo, start the dashboard and run the Python collector in a separate terminal. Install uv on the demo machine. The collector reads its upload token from the root `.env`.
 
 ```bash
 uv run --env-file .env pitwall-collector --server http://127.0.0.1:8000 --driver "Demo driver" --data-dir data/demo
@@ -106,12 +108,12 @@ PWR1 format: four bytes `PWR1`, followed by repeated records consisting of a lit
 | Method / path | Access | Purpose |
 | --- | --- | --- |
 | `GET /health` | Public | Service availability |
-| `GET /api/laps` | `PITWALL_TOKEN` | Latest 200 lap summaries across sessions |
-| `GET /api/trace?collector=…&session=…&car=…&lap=…` | `PITWALL_TOKEN` | Selected lap's sampled trace |
+| `GET /api/laps` | Dashboard or collector token | Latest 200 lap summaries across sessions |
+| `GET /api/trace?collector=…&session=…&car=…&lap=…` | Dashboard or collector token | Selected lap's sampled trace |
 | `POST /api/events` | `PITWALL_TOKEN` | Lap updates and flashback corrections |
 | `GET /api/admin/stats` | `PITWALL_ADMIN_TOKEN` | Request counts by method, route, HTTP status |
 
-Pass API credentials as `Authorization: Bearer TOKEN`. Do not put tokens in URLs. The browser on the Mac reads laps and traces over localhost. The services read their tokens from the environment. All normal clients share read/write access in this first slice.
+Pass API credentials as `Authorization: Bearer TOKEN`. Do not put tokens in URLs. The browser uses the read-only `PITWALL_DASHBOARD_TOKEN`. Keep it distinct from the collector and admin tokens. The services read their tokens from the environment.
 
 ```bash
 curl -H "Authorization: Bearer $PITWALL_ADMIN_TOKEN" http://localhost:8000/api/admin/stats
@@ -127,7 +129,7 @@ The Mac service can also run in Docker. The Windows UDP collector remains a nati
 docker compose up --build
 ```
 
-Set both token environment variables before running Compose. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` if you want to keep laps.
+Set all three token environment variables before running Compose. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` if you want to keep laps.
 
 ```bash
 uv run python -m unittest discover -s tests -v
@@ -149,22 +151,13 @@ See [docs/architecture.md](docs/architecture.md) for service boundaries and the 
 
 ## Dashboard development
 
-The React source is in `frontend/`. For live updates while editing, stop the production server and run:
+The Next.js pages and API routes are in `frontend/app/`. Start the Mac app with live editing:
 
 ```bash
 npm --prefix frontend ci
 npm run dev
 ```
 
-Open the Vite URL printed in the terminal. Vite updates React and CSS on save. The development command also starts the lap API on port 8000, so the Windows collector uses its usual URL. Server code changes still need a restart.
+Open [http://localhost:8000](http://localhost:8000). The dashboard and API share port 8000 in development and production. For production, run `npm run build` before `npm run start`. Run `npm test` after building to test the production app.
 
-To update the production bundle:
-
-```bash
-npm --prefix frontend ci
-npm --prefix frontend run build
-```
-
-Keep the generated `frontend/site/` files with the source changes. The Node server serves them directly.
-
-For browser settings, copy `frontend/.env.example` to `frontend/.env.local`. Vite exposes `VITE_DASHBOARD_NAME` to React via `import.meta.env`. Restart Vite after editing that file, or rebuild for production. Keep collector and admin tokens in the root `.env`. Variables with the `VITE_` prefix are public.
+To customize the browser title, copy `frontend/.env.example` to `frontend/.env.local` and set `NEXT_PUBLIC_DASHBOARD_NAME`. Restart development or rebuild production after changing it. All three API tokens belong in the root `.env`. Values with the `NEXT_PUBLIC_` prefix are public.
