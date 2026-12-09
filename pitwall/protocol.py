@@ -34,7 +34,8 @@ def parse(data: bytes):
     if len(data) < HEADER.size:
         raise PacketError("Truncated header")
     fmt, year, major, minor, version, kind, uid, time, frame, overall, player, secondary = HEADER.unpack_from(data)
-    if fmt not in SIZES or year != fmt % 100:
+    allowed_years = {2025: (25,), 2026: (25, 26)}
+    if fmt not in SIZES or year not in allowed_years[fmt]:
         raise PacketError(f"Unsupported UDP format {fmt}/game {year}; select format 2025 or 2026")
     if version != 1 or not 0 <= kind <= (16 if fmt == 2026 else 15):
         raise PacketError(f"Unsupported packet type/version {kind}/{version}")
