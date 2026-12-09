@@ -12,12 +12,6 @@ function matchesToken(request, secret) {
   return Boolean(secret) && actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function canReadLaps(request) {
-  const token = process.env.PITWALL_DASHBOARD_TOKEN;
-  const readOnlyToken = token !== process.env.PITWALL_TOKEN && token !== process.env.PITWALL_ADMIN_TOKEN;
-  return (readOnlyToken && matchesToken(request, token)) || authorized(request);
-}
-
 export function endpoint(route, handler) {
   return async request => {
     const store = dashboardStore();

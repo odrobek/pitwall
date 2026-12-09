@@ -13,8 +13,8 @@ The Mac service receives each event over HTTP. It stores the event receipt and l
 | Component | Owns | Interface |
 | --- | --- | --- |
 | Windows collector | Raw files, matched samples, collector identity, delivery outbox | Game UDP input; HTTP event producer |
-| Mac lap service | Lap summaries, sampled traces, event receipts, API usage | Authenticated REST endpoints |
-| Browser dashboard | Selected session/lap, tab-local access token | Summary polling and selected trace reads |
+| Mac lap service | Lap summaries, sampled traces, event receipts, API usage | REST endpoints with collector and admin access controls |
+| Browser dashboard | Selected session/lap | Summary polling and selected trace reads |
 
 The two processes use separate databases. The Windows collector runs in Python. The Mac service uses Next.js for the React dashboard and HTTP routes, with SQLite for storage. The collector is not containerized because it runs beside the Windows game and other local telemetry consumers. Docker packages the Mac service.
 

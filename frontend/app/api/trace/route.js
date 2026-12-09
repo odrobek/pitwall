@@ -1,9 +1,8 @@
-import { canReadLaps, endpoint, unauthorized } from "../../../lib/api";
+import { endpoint } from "../../../lib/api";
 import { integer, text } from "../../../lib/validation";
 
 export const dynamic = "force-dynamic";
 export const GET = endpoint("/api/trace", (request, store) => {
-  if (!canReadLaps(request)) return unauthorized();
   const query = new URL(request.url).searchParams;
   const [collector, session, car, lap] = ["collector", "session", "car", "lap"].map(key => query.get(key));
   if (!text(collector) || !text(session) || !/^\d+$/.test(car ?? "") || !/^\d+$/.test(lap ?? "")

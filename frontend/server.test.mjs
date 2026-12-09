@@ -13,7 +13,7 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   const server = spawn(process.execPath, [fileURLToPath(new URL("./node_modules/next/dist/bin/next", import.meta.url)), "start",
     fileURLToPath(new URL(".", import.meta.url)), "--hostname", "127.0.0.1", "--port", "0"], {
     env: { ...process.env, PITWALL_DATA_DIR: directory, PITWALL_TOKEN: "collector",
-      PITWALL_ADMIN_TOKEN: "admin", PITWALL_DASHBOARD_TOKEN: "read-only" },
+      PITWALL_ADMIN_TOKEN: "admin" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const closed = once(server, "close");
@@ -43,9 +43,7 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   assert.equal((await post({ ...event, lap: { ...event.lap, tyre_wear_pct: [-1] } })).status, 400);
   assert.deepEqual(await (await post(event)).json(), { id: "event", applied: true });
   assert.deepEqual(await (await post(event)).json(), { id: "event", applied: false });
-  const read = path => fetch(url + path, { headers: { Authorization: "Bearer read-only" } });
-  assert.equal((await fetch(url + "/api/laps")).status, 401);
-  assert.equal((await post(event, "read-only")).status, 401);
+  const read = path => fetch(url + path);
   const { laps } = await (await read("/api/laps")).json();
   assert.deepEqual(laps[0].lap.tyre_wear_pct, [1, 2, 3, 4]);
   assert.equal("trace" in laps[0].lap, false);
@@ -60,7 +58,7 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
     { id: "rewind", applied: false });
   assert.equal((await (await read("/api/laps")).json()).laps[0].id, "replacement");
   const html = await (await fetch(url)).text();
-  assert.match(html, /Dashboard token/);
+  assert.doesNotMatch(html, /Dashboard token/);
   const script = html.match(/src="(\/_next\/static\/[^"]+\.js)"/)?.[1];
   assert.ok(script);
   assert.equal((await fetch(url + script)).status, 200);
