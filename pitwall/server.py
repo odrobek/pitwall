@@ -95,6 +95,14 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def can_read_laps(self):
+        port = getattr(self.server, "server_port", None)
+        host = self.headers.get("Host", "").lower()
+        if (getattr(self.server, "local_dashboard", False) and self.client_address[0] == "127.0.0.1"
+                and host in (f"localhost:{port}", f"127.0.0.1:{port}")):
+            return True
+        return self.authorized()
+
     def do_GET(self):
         path = urlsplit(self.path).path
         assets = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -106,10 +114,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/health":
             self.reply(200, {"status": "ok"})
         elif path == "/api/laps":
-            if self.authorized():
+            if self.can_read_laps():
                 self.reply(200, {"laps": self.store.laps()})
         elif path == "/api/trace":
-            if self.authorized():
+            if self.can_read_laps():
                 try:
                     query = parse_qs(urlsplit(self.path).query)
                     collector, session = query["collector"][0], query["session"][0]
@@ -174,6 +182,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     store = DashboardStore(args.data_dir / "dashboard.sqlite3")
     server = create_server(args.host, args.port, store, token, admin)
+    server.local_dashboard = True
     logging.info("Dashboard http://localhost:%s; listening on %s; Ctrl+C to stop", server.server_port, args.host)
     try:
         server.serve_forever()

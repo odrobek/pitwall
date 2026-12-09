@@ -86,17 +86,6 @@ class CaptureStore(Database):
             self.db.execute("DELETE FROM snapshots WHERE session=? AND car=? AND lap>=?", (header.session, header.player, lap))
             self._enqueue("rewind", header.session, header.player, from_lap=lap)
 
-    def remove_zero_session(self):
-        """Queue a scoped correction for the invalid UID used on session exit."""
-        with self.lock, self.db:
-            cars = [r[0] for r in self.db.execute(
-                "SELECT DISTINCT car FROM snapshots WHERE session='0'")]
-            for car in cars:
-                self.db.execute("DELETE FROM snapshots WHERE session='0' AND car=?", (car,))
-                self.db.execute("DELETE FROM samples WHERE session='0' AND car=?", (car,))
-                self._enqueue("rewind", "0", car, from_lap=1)
-            return len(cars)
-
     def pending(self):
         with self.lock:
             return self.db.execute("SELECT sequence,value FROM outbox ORDER BY sequence LIMIT 1").fetchone()

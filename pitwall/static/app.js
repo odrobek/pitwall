@@ -2,8 +2,7 @@
 const $ = id => document.getElementById(id);
 const tracks = {0:"Melbourne",1:"Paul Ricard",2:"Shanghai",3:"Bahrain",4:"Barcelona",5:"Monaco",6:"Montreal",7:"Silverstone",8:"Hockenheim",9:"Hungaroring",10:"Spa",11:"Monza",12:"Singapore",13:"Suzuka",14:"Abu Dhabi",15:"Austin",16:"Interlagos",17:"Red Bull Ring",19:"Mexico City",20:"Baku",26:"Zandvoort",27:"Imola",29:"Jeddah",30:"Miami",31:"Las Vegas",32:"Lusail",39:"Silverstone (Reverse)",40:"Austria (Reverse)",41:"Zandvoort (Reverse)"};
 const sessionTypes = {1:"Practice 1",2:"Practice 2",3:"Practice 3",4:"Short practice",5:"Qualifying 1",6:"Qualifying 2",7:"Qualifying 3",8:"Short qualifying",9:"One-shot qualifying",10:"Sprint shootout 1",11:"Sprint shootout 2",12:"Sprint shootout 3",13:"Short sprint shootout",14:"One-shot sprint shootout",15:"Race",16:"Race 2",17:"Race 3",18:"Time trial"};
-let accessToken = sessionStorage.getItem("pitwall-token") || "";
-let events = [], selectedLap = "", busy = false, connectionVersion = 0;
+let events = [], selectedLap = "", busy = false;
 const traceCache = new Map();
 const groupKey = e => `${e.collector_id}/${e.session_uid}/${e.car_index}`;
 const lapKey = e => `${groupKey(e)}/${e.lap.lap_number}`;
@@ -33,16 +32,14 @@ function render() {
   if(selectedEvent && !traceCache.has(selectedEvent.id)) loadTrace(selectedEvent);
 }
 async function loadTrace(event) {
-  const version=connectionVersion;
   traceCache.set(event.id,null);
   const query=new URLSearchParams({collector:event.collector_id,session:event.session_uid,car:event.car_index,lap:event.lap.lap_number});
-  try { const response=await fetch(`/api/trace?${query}`,{headers:{Authorization:`Bearer ${accessToken}`},signal:AbortSignal.timeout(5000)});
+  try { const response=await fetch(`/api/trace?${query}`,{signal:AbortSignal.timeout(5000)});
     if(!response.ok) throw Error(`Trace error ${response.status}`);
     const trace=(await response.json()).trace;
-    if(version!==connectionVersion) return;
     traceCache.set(event.id,trace);
-    if(events.find(e=>lapKey(e)===selectedLap)?.id===event.id && accessToken) draw(event);
-  } catch(error) {traceCache.delete(event.id);if(version===connectionVersion && events.find(e=>lapKey(e)===selectedLap)?.id===event.id) $("trace-note").textContent="Trace unavailable; select the lap again to retry.";}
+    if(events.find(e=>lapKey(e)===selectedLap)?.id===event.id) draw(event);
+  } catch(error) {traceCache.delete(event.id);if(events.find(e=>lapKey(e)===selectedLap)?.id===event.id) $("trace-note").textContent="Trace unavailable; select the lap again to retry.";}
   while(traceCache.size>200) traceCache.delete(traceCache.keys().next().value);
 }
 function draw(event) {
@@ -57,16 +54,13 @@ function draw(event) {
   add("polyline",{points:samples.map(s=>`${55+s.distance_m/maxX*915},${190-s.speed_kph/maxY*160}`).join(" "),fill:"none",stroke:"#ccff5f","stroke-width":2});
 }
 async function refresh() {
-  if(!accessToken || busy) return; busy=true;
-  const version=connectionVersion;
-  try { const response=await fetch("/api/laps",{headers:{Authorization:`Bearer ${accessToken}`},signal:AbortSignal.timeout(5000)});
-    if(version!==connectionVersion) return;
-    if(!response.ok) { if(response.status===401) {accessToken="";sessionStorage.removeItem("pitwall-token");}throw Error(response.status===401?"Invalid access token":`API error ${response.status}`); }
-    const result=await response.json();if(version!==connectionVersion) return;
+  if (busy) return;
+  busy = true;
+  try { const response=await fetch("/api/laps",{signal:AbortSignal.timeout(5000)});
+    if (!response.ok) throw Error(response.status === 401 ? "Open Pitwall at localhost on the Mac" : `API error ${response.status}`);
+    const result=await response.json();
     events=result.laps;render();const last=events.length?Math.max(...events.map(e=>e.received_at)):null;
     status(last?`API available · last lap received ${new Date(last*1000).toLocaleTimeString()}`:"API available · waiting for completed laps","ok");
-  } catch(error) {if(version===connectionVersion) status(error.message || "Dashboard unavailable; retrying","error");} finally {busy=false;}
+  } catch(error) {status(error.message || "Dashboard unavailable; retrying","error");} finally {busy=false;}
 }
-$("connect").addEventListener("submit",e=>{e.preventDefault();connectionVersion++;accessToken=$("token").value.trim();sessionStorage.setItem("pitwall-token",accessToken);traceCache.clear();refresh();});
-$("disconnect").onclick=()=>{connectionVersion++;accessToken="";sessionStorage.removeItem("pitwall-token");$("token").value="";traceCache.clear();events=[];render();status("Disconnected");};
-$("session").onchange=render;$("token").value=accessToken;render();refresh();setInterval(refresh,2000);
+$("session").onchange=render;render();refresh();setInterval(refresh,2000);

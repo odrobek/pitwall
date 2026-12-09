@@ -1,6 +1,7 @@
 """Run with python -m pitwall.collector on the game PC."""
 
 import argparse
+from contextlib import nullcontext
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
@@ -144,6 +145,7 @@ def main():
     parser.add_argument("--driver", default="Player")
     parser.add_argument("--data-dir", type=Path, default=Path("data/collector"))
     parser.add_argument("--forward", type=forward_address, action="append", default=[], help="Optional UDP consumer HOST:PORT")
+    parser.add_argument("--record-raw", action="store_true", help="Save incoming UDP packets for replay")
     args = parser.parse_args()
     token = os.environ.get("PITWALL_TOKEN", "")
     if not token or not args.server.startswith(("http://", "https://")):
@@ -168,12 +170,15 @@ def main():
     worker = threading.Thread(target=sender, args=(store, args.server, token, stop), daemon=True)
     worker.start()
     name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + ".pwr"
-    LOG.info("Listening on %s:%s; recording %s; pending events: %s", args.bind, args.port, name, store.pending_count())
+    LOG.info("Listening on %s:%s; pending events: %s", args.bind, args.port, store.pending_count())
     packets = rejected = 0
     last_status = last_flush = time.monotonic()
     try:
-        with (args.data_dir / name).open("xb") as recording:
-            recording.write(b"PWR1")
+        output = (args.data_dir / name).open("xb") if args.record_raw else nullcontext()
+        with output as recording:
+            if recording is not None:
+                recording.write(b"PWR1")
+                LOG.info("Recording raw UDP to %s", name)
             while True:
                 try:
                     data, address = sock.recvfrom(65535)
@@ -181,8 +186,9 @@ def main():
                     data = None
                 now = time.monotonic()
                 if data is not None:
-                    recording.write(struct.pack("<dI", time.time(), len(data)))
-                    recording.write(data)
+                    if recording is not None:
+                        recording.write(struct.pack("<dI", time.time(), len(data)))
+                        recording.write(data)
                     packets += 1
                     for destination in args.forward:
                         try:
@@ -195,8 +201,8 @@ def main():
                     except PacketError as error:
                         rejected += 1
                         if rejected <= 3:
-                            LOG.warning("Recorded but did not decode packet: %s", error)
-                if now - last_flush >= 1:
+                            LOG.warning("Could not decode packet: %s", error)
+                if recording is not None and now - last_flush >= 1:
                     recording.flush()
                     last_flush = now
                 if now - last_status >= 10:

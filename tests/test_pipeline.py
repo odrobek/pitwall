@@ -101,20 +101,11 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(event["lap"]["sample_count"], 6)
             validate(event)
 
-    def test_exit_history_uid_zero_is_ignored_and_repair_is_scoped(self):
+    def test_exit_history_uid_zero_is_ignored(self):
         self.feed(laps=1)
         history = list(synthetic(laps=1, points=6, session=0))[-1][1]
         self.processor.process(history)
         self.assertEqual(len(self.pending()), 1)
-        # Simulate a summary saved by the old collector.
-        header, value = parse(history)
-        self.capture.complete(header, value["laps"][0], {}, "Alex")
-        self.assertEqual(self.capture.remove_zero_session(), 1)
-        self.assertEqual(self.capture.remove_zero_session(), 0)
-        self.assertEqual(self.pending()[-1]["session_uid"], "0")
-        self.assertEqual(self.pending()[-1]["kind"], "rewind")
-        sessions = self.capture.db.execute("SELECT DISTINCT session FROM snapshots").fetchall()
-        self.assertEqual(sessions, [("100",)])
 
     def test_format_specific_bounds_and_raw_only_2026_packet(self):
         for udp_format, bad_player in ((2025, 22), (2026, 24)):

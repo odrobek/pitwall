@@ -8,3 +8,6 @@ data/
 .env
 *.sqlite3*
 *.pwr
+
+.DS_Store
+/collector.zip
