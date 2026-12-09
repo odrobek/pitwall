@@ -11,3 +11,8 @@ data/
 
 .DS_Store
 /collector.zip
+
+/frontend/node_modules/
+
+.env.local
+.env.*.local

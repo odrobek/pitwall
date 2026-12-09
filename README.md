@@ -4,7 +4,7 @@ F1 25 telemetry capture on your Windows game PC, with completed-lap review on yo
 
 The collector saves player telemetry locally. Add `--record-raw` to save all incoming UDP packets for debugging. It sends lap time, sectors, validity, driver label, track/session IDs, sample count, top speed, and a sampled speed trace to the Mac. The dashboard updates every two seconds. An offline Mac does not stop recording: events remain in a SQLite outbox and retry in order.
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) on both machines. Python 3.11 or later is supported; no third-party runtime packages are needed. From the repository root, install the project with:
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/) for the Windows collector. It requires Python 3.11 or later. From the repository root on Windows, run:
 
 ```bash
 uv sync --locked
@@ -14,22 +14,22 @@ Use UDP **format 2026** with the F1 25: 2026 Season Pack. Format 2025 is also su
 
 ## 1. Start the Mac dashboard
 
+Install Node.js 24 or later. The built React dashboard is included in the repository.
+
 Copy `.env.example` to `.env` on the Mac and set both tokens. On Windows, create a `.env` containing the same `PITWALL_TOKEN`.
 
 ```bash
-uv run --env-file .env pitwall-server
+npm run start
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.20`; replace it with your Mac's address.
-
-The service listens on all interfaces. Allow incoming Python connections if macOS asks. Both devices must be on the same network with client isolation disabled. This initial service uses HTTP and shared tokens on a trusted home network; do not port-forward it to the internet. Open the dashboard on the Mac at `localhost`. Remote API requests for laps and traces require the token.
+Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144` which is what mac said.
 
 ## 2. Start the Windows collector
 
 Clone this repository onto the gaming PC. In PowerShell, from its root:
 
 ```powershell
-uv run --env-file .env pitwall-collector --server http://192.168.1.20:8000 --driver "Alex"
+uv run --env-file .env pitwall-collector --server http://192.168.1.144:8000 --driver "Olek"
 ```
 
 The default UDP listener is `127.0.0.1:20778`. Keep this terminal open alongside Swofty and F1 25. Use Ctrl+C to stop. Start it from the same directory each time so it reuses `data/collector` and its persistent collector identity.
@@ -67,7 +67,7 @@ Forwarding preserves the original UDP format. Each receiving tool must support t
 
 ## Try the complete path without F1 25
 
-Run the dashboard and collector on the Mac in two terminals. Use the same token in both terminals. In the collector terminal:
+For the demo, run the Node dashboard and the Python collector in two terminals. Install uv on the demo machine. Use the same token in both terminals. In the collector terminal:
 
 ```bash
 uv run --env-file .env pitwall-collector --server http://127.0.0.1:8000 --driver "Demo driver" --data-dir data/demo
@@ -131,10 +131,10 @@ Set both token environment variables before running Compose. The `pitwall-data` 
 
 ```bash
 uv run python -m unittest discover -s tests -v
-node --check pitwall/static/app.js
+npm test
 ```
 
-The suite covers wire decoding, player index, minute-based sector timing, invalid and final laps, exact-frame joins, duplicate/out-of-order packets, queue persistence, flashbacks, HTTP validation, access control, request stats, and retry receipts. Live HTTP tests need permission to bind loopback sockets and explicitly skip if the host blocks that operation. Socket-free HTTP handler tests still run. CI runs the Python suite on Windows, macOS, and Linux.
+Python tests cover packet decoding, lap processing, replay, and the collector's delivery queue. Node tests cover the dashboard API, including authentication, duplicate delivery, rewind corrections, and static files.
 
 ## Current scope
 
@@ -146,3 +146,25 @@ The suite covers wire decoding, player index, minute-based sector timing, invali
 - The native Windows/game/Swofty setup and two-device Wi-Fi path still need a real driving session. Synthetic tests do not establish compatibility with a particular mod configuration.
 
 See [docs/architecture.md](docs/architecture.md) for service boundaries and the next acceptance check.
+
+## Dashboard development
+
+The React source is in `frontend/`. For live updates while editing, stop the production server and run:
+
+```bash
+npm --prefix frontend ci
+npm run dev
+```
+
+Open the Vite URL printed in the terminal. Vite updates React and CSS on save. The development command also starts the lap API on port 8000, so the Windows collector uses its usual URL. Server code changes still need a restart.
+
+To update the production bundle:
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
+
+Keep the generated `frontend/site/` files with the source changes. The Node server serves them directly.
+
+For browser settings, copy `frontend/.env.example` to `frontend/.env.local`. Vite exposes `VITE_DASHBOARD_NAME` to React via `import.meta.env`. Restart Vite after editing that file, or rebuild for production. Keep collector and admin tokens in the root `.env`. Variables with the `VITE_` prefix are public.

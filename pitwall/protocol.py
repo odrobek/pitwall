@@ -10,9 +10,18 @@ import struct
 
 HEADER = struct.Struct("<HBBBBBQfIIBB")
 SIZES = {
-    2025: {1: 753, 2: 1285, 3: 45, 6: 1352, 11: 1460},
-    2026: {1: 926, 2: 1399, 3: 45, 6: 1448, 11: 1460},
+    2025: {1: 753, 2: 1285, 3: 45, 5: 1133, 6: 1352, 10: 1041, 11: 1460},
+    2026: {1: 926, 2: 1399, 3: 45, 5: 1233, 6: 1448, 10: 1133, 11: 1460},
 }
+SETUP = struct.Struct("<4B4f9B4fBf")
+SETUP_FIELDS = (
+    "front_wing", "rear_wing", "on_throttle", "off_throttle",
+    "front_camber", "rear_camber", "front_toe", "rear_toe",
+    "front_suspension", "rear_suspension", "front_anti_roll_bar", "rear_anti_roll_bar",
+    "front_ride_height", "rear_ride_height", "brake_pressure", "brake_bias",
+    "engine_braking", "rear_left_psi", "rear_right_psi", "front_left_psi",
+    "front_right_psi", "ballast", "fuel_load",
+)
 HISTORY = struct.Struct("<IHBHBHBB")
 
 
@@ -62,6 +71,16 @@ def parse(data: bytes):
     if kind == 3:
         code = data[29:33].decode("ascii", errors="replace")
         return h, {"event": code, "rewind_time": struct.unpack_from("<f", data, 37)[0] if code == "FLBK" else None}
+    if kind == 5:
+        values = SETUP.unpack_from(data, HEADER.size + player * SETUP.size)
+        if not all(math.isfinite(value) for value in values):
+            raise PacketError("Non-finite car setup")
+        return h, dict(zip(SETUP_FIELDS, values))
+    if kind == 10:
+        wear = struct.unpack_from("<4f", data, HEADER.size + player * 46)
+        if not all(0 <= value <= 100 for value in wear):
+            raise PacketError("Invalid tyre wear")
+        return h, {"tyre_wear_pct": [round(value, 2) for value in wear]}
     if kind == 6:
         speed, throttle, steer, brake, clutch, gear, rpm, drs = struct.unpack_from("<HfffBbHB", data, 29 + player * (59 if fmt == 2026 else 60))
         if not all(math.isfinite(x) for x in (throttle, steer, brake)):

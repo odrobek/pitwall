@@ -32,13 +32,24 @@ class Processor:
         self.floor = {}
         self.revisions = {}
         self.completed = {}
+        self.setups = {}
+        self.wear = {}
+        self.current_laps = {}
+        self.lap_conditions = {}
 
     def rewind(self, header, target):
         self.store.rewind(header, target)
         self.frames.clear()
         self.completed.clear()
         self.floor[(header.session, header.player)] = header.overall_frame
-        self.lap_clock.pop((header.session, header.player), None)
+        car = (header.session, header.player)
+        self.lap_clock.pop(car, None)
+        self.current_laps.pop(car, None)
+        self.wear.pop(car, None)
+        self.setups.pop(car, None)
+        for key, (timestamp, _) in list(self.lap_conditions.items()):
+            if key[:2] == car and timestamp >= target:
+                del self.lap_conditions[key]
 
     def process(self, data):
         h, value = parse(data)
@@ -56,7 +67,16 @@ class Processor:
         if h.overall_frame <= self.latest.get(key, -1):
             return  # duplicate or out-of-order packet within this type
         self.latest[key] = h.overall_frame
-        if h.packet_id == 1:
+        car = (h.session, h.player)
+        if h.packet_id == 5:
+            if self.setups.get(car) != value:
+                self.store.save_setup(h, value)
+                self.setups[car] = value
+        elif h.packet_id == 10:
+            current = self.current_laps.get(car)
+            if current:
+                self.wear[car] = (current, value)
+        elif h.packet_id == 1:
             self.metadata[h.session] = value
         elif h.packet_id == 3 and value["event"] == "FLBK":
             target = value["rewind_time"]
@@ -72,6 +92,17 @@ class Processor:
                     # Recover even when the one-shot FLBK event is lost over UDP.
                     self.rewind(h, h.time)
                 self.lap_clock[clock_key] = h.time
+                prior = self.current_laps.get(car)
+                current = value["lap_number"]
+                if prior and current == prior + 1:
+                    conditions = {}
+                    if car in self.setups:
+                        conditions["setup"] = self.setups[car]
+                    wear_lap, wear = self.wear.pop(car, (None, {}))
+                    if wear_lap == prior:
+                        conditions.update(wear)
+                    self.lap_conditions[(*car, prior)] = (h.time, conditions)
+                self.current_laps[car] = current
             frame_key = (h.session, h.player, h.overall_frame)
             pair = self.frames.setdefault(frame_key, {})
             pair[h.packet_id] = (h, value)
@@ -88,7 +119,17 @@ class Processor:
         elif h.packet_id == 11 and value["car"] == h.player:
             for lap in value["laps"]:
                 lap_key = (h.session, h.player, lap["lap_number"])
-                metadata = self.metadata.get(h.session, {})
+                if lap_key not in self.lap_conditions and self.current_laps.get(car) == lap["lap_number"]:
+                    # A final lap can appear in history before the lap counter advances.
+                    conditions = {}
+                    if car in self.setups:
+                        conditions["setup"] = self.setups[car]
+                    wear_lap, wear = self.wear.get(car, (None, {}))
+                    if wear_lap == lap["lap_number"]:
+                        conditions.update(wear)
+                    self.lap_conditions[lap_key] = (h.time, conditions)
+                _, conditions = self.lap_conditions.get(lap_key, (None, {}))
+                metadata = {**self.metadata.get(h.session, {}), **conditions}
                 fingerprint = json.dumps([lap, metadata, self.revisions.get(lap_key, 0)], sort_keys=True)
                 if self.completed.get(lap_key) == fingerprint:
                     continue

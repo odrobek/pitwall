@@ -1,13 +1,12 @@
-FROM python:3.13-slim
-COPY --from=ghcr.io/astral-sh/uv:0.12.3 /uv /bin/uv
+FROM node:24-slim
 WORKDIR /app
-COPY pyproject.toml uv.lock ./
-COPY pitwall ./pitwall
-RUN uv sync --locked --no-dev --no-editable
-ENV PATH="/app/.venv/bin:$PATH"
-RUN useradd --uid 10001 --create-home pitwall && mkdir /data && chown pitwall:pitwall /data
-USER pitwall
+COPY package.json ./
+COPY frontend/server.mjs ./frontend/
+COPY frontend/site ./frontend/site
+RUN mkdir /data && chown node:node /data
+USER node
+ENV PITWALL_DATA_DIR=/data
 EXPOSE 8000
 VOLUME /data
-HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
-CMD ["python", "-m", "pitwall.server", "--data-dir", "/data"]
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:8000/health').then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"
+CMD ["node", "frontend/server.mjs"]

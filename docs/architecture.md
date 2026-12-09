@@ -16,7 +16,7 @@ The Mac service receives each event over HTTP. It stores the event receipt and l
 | Mac lap service | Lap summaries, sampled traces, event receipts, API usage | Authenticated REST endpoints |
 | Browser dashboard | Selected session/lap, tab-local access token | Summary polling and selected trace reads |
 
-The two processes use separate databases. Python's standard library supplies UDP, HTTP, SQLite, and the CLI. The package is shared for this slice, but the services deploy and run independently. The collector is not containerized because it runs beside the Windows game and other local telemetry consumers. Docker packages the Mac service.
+The two processes use separate databases. The Windows collector runs in Python. The Mac service uses Node.js for HTTP and SQLite and serves the React dashboard. The collector is not containerized because it runs beside the Windows game and other local telemetry consumers. Docker packages the Mac service.
 
 ## Flashbacks
 

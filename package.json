@@ -1,0 +1,12 @@
+{
+  "name": "pitwall",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env frontend/dev.mjs",
+    "start": "node --env-file-if-exists=.env frontend/server.mjs",
+    "build": "npm --prefix frontend run build",
+    "test": "node --test frontend/server.test.mjs"
+  }
+}

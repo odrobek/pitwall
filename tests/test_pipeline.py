@@ -1,22 +1,16 @@
-from http.client import HTTPResponse
 import io
 import json
 from pathlib import Path
-import socket
 import struct
 import tempfile
-import threading
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.error import URLError
 
 from pitwall.collector import Processor, deliver_one
 from pitwall.demo import packet, recorded, synthetic
 from pitwall.protocol import PacketError, parse
-from pitwall.server import Handler, create_server, validate
-from pitwall.storage import CaptureStore, DashboardStore
+from pitwall.storage import CaptureStore
 
 
 class PipelineTests(unittest.TestCase):
@@ -36,6 +30,41 @@ class PipelineTests(unittest.TestCase):
 
     def pending(self):
         return [json.loads(r[0]) for r in self.capture.db.execute("SELECT value FROM outbox ORDER BY sequence")]
+
+    def test_setup_changes_and_wear_at_lap_end(self):
+        def car_packet(kind, size, frame):
+            data = bytearray(size)
+            struct.pack_into("<HBBBBBQfIIBB", data, 0, 2026, 25, 1, 0, 1, kind,
+                             100, float(frame), frame, frame, 23, 255)
+            return data
+
+        setup = car_packet(5, 1233, 1)
+        setup[29 + 23 * 50] = 24
+        self.processor.process(setup)
+        struct.pack_into("<I", setup, 23, 2)
+        self.processor.process(setup)
+        lap = car_packet(2, 1399, 3)
+        lap[29 + 23 * 57 + 33] = 1
+        self.processor.process(lap)
+        wear = car_packet(10, 1133, 4)
+        struct.pack_into("<4f", wear, 29 + 23 * 46, 10, 20, 30, 40)
+        self.processor.process(wear)
+        struct.pack_into("<I", lap, 23, 5)
+        lap[29 + 23 * 57 + 33] = 2
+        self.processor.process(lap)
+        struct.pack_into("<I", setup, 23, 6)
+        setup[29 + 23 * 50] = 30
+        self.processor.process(setup)
+        history = car_packet(11, 1460, 7)
+        history[29:31] = bytes((23, 1))
+        struct.pack_into("<I", history, 36, 90000)
+        self.processor.process(history)
+
+        event, = self.pending()
+        self.assertEqual(event["lap"]["setup"]["front_wing"], 24)
+        self.assertEqual(event["lap"]["tyre_wear_pct"], [10, 20, 30, 40])
+        count, = self.capture.db.execute("SELECT count(*) FROM setups").fetchone()
+        self.assertEqual(count, 2)
 
     def test_wire_offsets_player_index_and_minute_parts(self):
         data = packet(6, 1, player=21, session=(1 << 64) - 1)
@@ -88,7 +117,6 @@ class PipelineTests(unittest.TestCase):
         for event in events:
             self.assertEqual(event["car_index"], 23)
             self.assertEqual(event["lap"]["sample_count"], 6)
-            validate(event)
 
     def test_2026_season_pack_reports_game_year_25(self):
         for _, data in synthetic(laps=3, points=6, session=901, udp_format=2026, player=23):
@@ -99,7 +127,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
         for event in events:
             self.assertEqual(event["lap"]["sample_count"], 6)
-            validate(event)
 
     def test_exit_history_uid_zero_is_ignored(self):
         self.feed(laps=1)
@@ -127,8 +154,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
         self.assertTrue(all(e["lap"]["sample_count"] == 6 for e in events))
         self.assertTrue(all(e["lap"]["track_id"] == 7 for e in events))
-        for event in events:
-            validate(event)
 
     def test_duplicate_out_of_order_and_other_car_history(self):
         stream = list(synthetic(laps=1, points=4, session=100))
@@ -204,244 +229,26 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(recorded(path))
 
-
-class HTTPTests(unittest.TestCase):
-    feed = PipelineTests.feed
-    pending = PipelineTests.pending
-
-    def setUp(self):
-        PipelineTests.setUp(self)
-        self.addCleanup(PipelineTests.tearDown, self)
-        self.dashboard = DashboardStore(self.path / "dashboard.sqlite3")
-        self.addCleanup(self.dashboard.close)
-        try:
-            self.server = create_server("127.0.0.1", 0, self.dashboard, "test-key", "admin-key")
-        except PermissionError:
-            self.skipTest("Host blocks loopback socket binding; run live integration tests outside this sandbox")
-        self.addCleanup(self.server.server_close)
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self.thread.join)
-        self.addCleanup(self.server.shutdown)
-
-    def get(self, path, token="test-key"):
-        with urlopen(Request(self.url + path, headers={"Authorization": "Bearer " + token}), timeout=3) as response:
-            return json.load(response)
-
-    def test_delivery_is_idempotent_and_persists_after_restart(self):
+    def test_delivery_retains_event_until_matching_receipt(self):
         self.feed(laps=1)
-        sequence, value = self.capture.pending()
-        self.assertTrue(deliver_one(self.capture, self.url, "test-key"))
-        with self.capture.db:
-            self.capture.db.execute("INSERT INTO outbox(value) VALUES (?)", (value,))  # Lost HTTP ack.
-        self.assertTrue(deliver_one(self.capture, self.url, "test-key"))
-        self.assertEqual(len(self.get("/api/laps")["laps"]), 1)
-        self.assertEqual(self.capture.pending_count(), 0)
-        other = DashboardStore(self.path / "dashboard.sqlite3")
-        try:
-            self.assertEqual(len(other.laps()), 1)
-        finally:
-            other.close()
-
-    def test_offline_and_bad_token_preserve_queue(self):
-        self.feed(laps=1)
-        with socket.socket() as unavailable:
-            unavailable.bind(("127.0.0.1", 0))
-            port = unavailable.getsockname()[1]
+        sequence, payload = self.capture.pending()
+        event_id = json.loads(payload)["id"]
+        with patch("pitwall.collector.urlopen", side_effect=URLError("Offline")):
             with self.assertRaises(URLError):
-                deliver_one(self.capture, f"http://127.0.0.1:{port}", "test-key")
-        with self.assertRaises(HTTPError):
-            deliver_one(self.capture, self.url, "wrong-key")
-        self.assertEqual(self.capture.pending_count(), 1)
-        deliver_one(self.capture, self.url, "test-key")
-        self.assertEqual(len(self.get("/api/laps")["laps"]), 1)
-
-    def test_auth_roles_stats_assets_and_health(self):
-        self.assertEqual(self.get("/health", "")["status"], "ok")
-        for path, token in (("/api/laps", ""), ("/api/admin/stats", "test-key")):
-            with self.assertRaises(HTTPError) as caught:
-                self.get(path, token)
-            self.assertEqual(caught.exception.code, 401)
-        stats = self.get("/api/admin/stats", "admin-key")["requests"]
-        self.assertIn({"method": "GET", "route": "/api/laps", "status": 401, "count": 1}, stats)
-        for path in ("/", "/app.js", "/style.css"):
-            with urlopen(self.url + path) as response:
-                self.assertEqual(response.status, 200)
-                self.assertTrue(response.read())
-
-    def test_selected_trace_is_separate_from_summary(self):
-        self.feed(laps=1)
-        deliver_one(self.capture, self.url, "test-key")
-        e = self.get("/api/laps")["laps"][0]
-        self.assertNotIn("trace", e["lap"])
-        trace = self.get(f"/api/trace?collector={e['collector_id']}&session=100&car=0&lap=1")["trace"]
-        self.assertEqual(len(trace), 6)
-
-    def test_api_rejects_invalid_payload_and_oversized_body(self):
-        self.feed(laps=1)
-        event = self.pending()[0]
-        event["lap"]["valid"] = "true"
-        for body, code in ((json.dumps(event).encode(), 400), (b"[]", 400), (b"{broken", 400), (b"x", 413)):
-            headers = {"Authorization": "Bearer test-key", "Content-Type": "application/json"}
-            if code == 413:
-                headers["Content-Length"] = str(1024 * 1024 + 1)
-            request = Request(self.url + "/api/events", data=body,
-                              headers=headers)
-            with self.assertRaises(HTTPError) as caught:
-                urlopen(request, timeout=3)
-            self.assertEqual(caught.exception.code, code)
-        self.assertEqual(self.dashboard.laps(), [])
-
-    def test_flashback_correction_reaches_dashboard_in_order(self):
-        self.feed(laps=3)
-        while deliver_one(self.capture, self.url, "test-key"):
-            pass
-        self.assertEqual(len(self.dashboard.laps()), 3)
-        flashback = packet(3, 1000, 270, session=100)
-        flashback[29:33] = b"FLBK"
-        struct.pack_into("<If", flashback, 33, 2, 100)
-        self.processor.process(flashback)
-        deliver_one(self.capture, self.url, "test-key")
-        self.assertEqual([e["lap"]["lap_number"] for e in self.dashboard.laps()], [1])
-
-
-class MemorySocket:
-    """Exercise BaseHTTPRequestHandler's real HTTP parser without binding ports."""
-    def __init__(self, incoming):
-        self.incoming = incoming
-        self.outgoing = bytearray()
-
-    def makefile(self, *args, **kwargs):
-        return io.BytesIO(self.incoming)
-
-    def sendall(self, data):
-        self.outgoing.extend(data)
-
-    def settimeout(self, timeout):
-        pass
-
-
-class HandlerTests(unittest.TestCase):
-    feed = PipelineTests.feed
-    pending = PipelineTests.pending
-
-    def setUp(self):
-        PipelineTests.setUp(self)
-        self.addCleanup(PipelineTests.tearDown, self)
-        self.dashboard = DashboardStore(self.path / "dashboard.sqlite3")
-        self.addCleanup(self.dashboard.close)
-
-    def request(self, path, method="GET", body=b"", token="test-key", extra_headers=""):
-        wire = (f"{method} {path} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n"
-                f"Content-Length: {len(body)}\r\nContent-Type: application/json\r\n{extra_headers}\r\n").encode() + body
-        connection = MemorySocket(wire)
-        Handler(connection, ("127.0.0.1", 1), SimpleNamespace(), store=self.dashboard, token="test-key", admin_token="admin-key")
-        response = HTTPResponse(MemorySocket(bytes(connection.outgoing)))
-        response.begin()
-        return response
-
-    def transport(self, request, timeout=5):
-        from urllib.parse import urlsplit
-        response = self.request(urlsplit(request.full_url).path, request.get_method(), request.data or b"",
-                                request.get_header("Authorization").removeprefix("Bearer "))
-        if response.status != 200:
-            raise HTTPError(request.full_url, response.status, response.reason, response.headers, response)
-        return response
-
-    def drain(self):
-        with patch("pitwall.collector.urlopen", self.transport):
-            while deliver_one(self.capture, "http://test", "test-key"):
-                pass
-
-    def test_full_pipeline_delivery_summary_and_trace(self):
-        self.feed()
-        self.drain()
-        response = self.request("/api/laps")
-        self.assertEqual(response.status, 200)
-        laps = json.load(response)["laps"]
-        self.assertEqual(len(laps), 3)
-        self.assertNotIn("trace", laps[0]["lap"])
-        self.assertEqual([e["lap"]["valid"] for e in reversed(laps)], [True, False, True])
-        trace = json.load(self.request(f"/api/trace?collector={self.capture.collector_id}&session=100&car=0&lap=1"))["trace"]
-        self.assertEqual(len(trace), 6)
-        self.assertEqual(self.capture.pending_count(), 0)
-
-    def test_lost_response_retry_and_restart(self):
-        self.feed(laps=1)
-        def lost_response(request, timeout):
-            self.transport(request, timeout)
-            raise URLError("Response lost after server commit")
-        with patch("pitwall.collector.urlopen", lost_response), self.assertRaises(URLError):
-            deliver_one(self.capture, "http://test", "test-key")
-        self.assertEqual(self.capture.pending_count(), 1)
-        self.assertEqual(len(self.dashboard.laps()), 1)
-        self.drain()
-        self.assertEqual(len(self.dashboard.laps()), 1)
-        reopened = DashboardStore(self.path / "dashboard.sqlite3")
-        try:
-            self.assertEqual(len(reopened.laps()), 1)
-        finally:
-            reopened.close()
-
-    def test_auth_stats_assets_trace_validation_and_json_validation(self):
-        self.assertEqual(self.request("/health", token="").status, 200)
-        self.assertEqual(self.request("/api/laps", token="").status, 401)
-        self.assertEqual(self.request("/api/admin/stats").status, 401)
-        self.assertEqual(self.request("/api/trace").status, 400)
-        self.assertEqual(self.request("/api/trace?collector=x&session=x&car=0&lap=1").status, 404)
-        self.assertEqual(self.request("/api/events", "POST", b"[]").status, 400)
-        self.assertEqual(self.request("/api/events", "POST", b"{broken").status, 400)
-        self.assertEqual(self.request("/api/events", "POST", b'{"x":NaN}').status, 400)
-        for path in ("/", "/app.js", "/style.css"):
-            response = self.request(path)
-            self.assertEqual(response.status, 200)
-            self.assertTrue(response.read())
-        stats = json.load(self.request("/api/admin/stats", token="admin-key"))["requests"]
-        self.assertIn({"method": "GET", "route": "/api/laps", "status": 401, "count": 1}, stats)
-
-    def test_offline_bad_credentials_and_flashback_order(self):
-        self.feed()
-        with patch("pitwall.collector.urlopen", side_effect=URLError("Offline")), self.assertRaises(URLError):
-            deliver_one(self.capture, "http://test", "test-key")
-        with patch("pitwall.collector.urlopen", self.transport), self.assertRaises(HTTPError):
-            deliver_one(self.capture, "http://test", "wrong")
-        self.assertEqual(self.capture.pending_count(), 3)
-        self.drain()
-        flashback = packet(3, 1000, 270, session=100)
-        flashback[29:33] = b"FLBK"
-        struct.pack_into("<If", flashback, 33, 2, 100)
-        self.processor.process(flashback)
-        self.drain()
-        self.assertEqual([e["lap"]["lap_number"] for e in self.dashboard.laps()], [1])
-
-    def test_invalid_event_never_changes_database(self):
-        self.feed(laps=1)
-        event = self.pending()[0]
-        for field, value in (("valid", "true"), ("lap_number", True), ("trace", [{}]), ("driver", 42)):
-            changed = json.loads(json.dumps(event))
-            changed["lap"][field] = value
-            self.assertEqual(self.request("/api/events", "POST", json.dumps(changed).encode()).status, 400)
-        self.assertEqual(self.dashboard.laps(), [])
-
-    def test_wrong_ack_retains_event_and_duplicate_correction_does_not_delete_replacement(self):
-        self.feed(laps=1)
-        with patch("pitwall.collector.urlopen", return_value=io.BytesIO(b'{"id":"wrong"}')) as fake:
-            fake.return_value.status = 200
-            with self.assertRaises(OSError):
                 deliver_one(self.capture, "http://test", "test-key")
-        self.assertEqual(self.capture.pending_count(), 1)
-        self.drain()
-        correction = {"id": "correction", "kind": "rewind", "collector_id": self.capture.collector_id,
-                      "session_uid": "100", "car_index": 0, "from_lap": 1}
-        self.assertTrue(self.dashboard.ingest(correction))
-        history = list(synthetic(laps=1, points=6, session=100))[-1][1]
-        struct.pack_into("<I", history, 23, 1000)
-        struct.pack_into("<I", history, 36, 90000)
-        self.processor.process(history)
-        self.drain()
-        self.assertFalse(self.dashboard.ingest(correction))
-        self.assertEqual(self.dashboard.laps()[0]["lap"]["lap_time_ms"], 90000)
+        self.assertEqual(self.capture.pending(), (sequence, payload))
+
+        for receipt_id in ("wrong", event_id):
+            response = io.BytesIO(json.dumps({"id": receipt_id}).encode())
+            response.status = 200
+            with patch("pitwall.collector.urlopen", return_value=response):
+                if receipt_id == "wrong":
+                    with self.assertRaises(OSError):
+                        deliver_one(self.capture, "http://test", "test-key")
+                    self.assertEqual(self.capture.pending(), (sequence, payload))
+                else:
+                    self.assertTrue(deliver_one(self.capture, "http://test", "test-key"))
+        self.assertIsNone(self.capture.pending())
 
 
 if __name__ == "__main__":
