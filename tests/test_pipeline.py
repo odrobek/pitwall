@@ -90,6 +90,32 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(event["lap"]["sample_count"], 6)
             validate(event)
 
+    def test_2026_season_pack_reports_game_year_25(self):
+        for _, data in synthetic(laps=3, points=6, session=901, udp_format=2026, player=23):
+            data[2] = 25  # Observed on the Windows F1 25: 2026 Season Pack capture.
+            self.processor.process(data)
+        events = self.pending()
+        self.assertEqual(len(events), 3)
+        self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
+        for event in events:
+            self.assertEqual(event["lap"]["sample_count"], 6)
+            validate(event)
+
+    def test_exit_history_uid_zero_is_ignored_and_repair_is_scoped(self):
+        self.feed(laps=1)
+        history = list(synthetic(laps=1, points=6, session=0))[-1][1]
+        self.processor.process(history)
+        self.assertEqual(len(self.pending()), 1)
+        # Simulate a summary saved by the old collector.
+        header, value = parse(history)
+        self.capture.complete(header, value["laps"][0], {}, "Alex")
+        self.assertEqual(self.capture.remove_zero_session(), 1)
+        self.assertEqual(self.capture.remove_zero_session(), 0)
+        self.assertEqual(self.pending()[-1]["session_uid"], "0")
+        self.assertEqual(self.pending()[-1]["kind"], "rewind")
+        sessions = self.capture.db.execute("SELECT DISTINCT session FROM snapshots").fetchall()
+        self.assertEqual(sessions, [("100",)])
+
     def test_format_specific_bounds_and_raw_only_2026_packet(self):
         for udp_format, bad_player in ((2025, 22), (2026, 24)):
             with self.assertRaises(PacketError):
@@ -98,7 +124,7 @@ class PipelineTests(unittest.TestCase):
         struct.pack_into("<HBBBBBQfIIBB", data, 0, 2026, 26, 1, 0, 1, 16,
                          900, 1.0, 1, 1, 23, 255)
         self.assertIsNone(parse(data)[1])
-        data[2] = 25
+        data[2] = 24
         with self.assertRaises(PacketError):
             parse(data)
 
