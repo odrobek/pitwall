@@ -1,0 +1,213 @@
+"""Run with python -m pitwall.collector on the game PC."""
+
+import argparse
+from collections import OrderedDict
+from datetime import datetime, timezone
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import socket
+import struct
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .protocol import PacketError, parse
+from .storage import CaptureStore
+
+LOG = logging.getLogger("pitwall.collector")
+
+
+class Processor:
+    def __init__(self, store, driver):
+        self.store, self.driver = store, driver
+        self.metadata = {}
+        self.frames = OrderedDict()
+        self.latest = {}
+        self.lap_clock = {}
+        self.floor = {}
+        self.revisions = {}
+        self.completed = {}
+
+    def rewind(self, header, target):
+        self.store.rewind(header, target)
+        self.frames.clear()
+        self.completed.clear()
+        self.floor[(header.session, header.player)] = header.overall_frame
+        self.lap_clock.pop((header.session, header.player), None)
+
+    def process(self, data):
+        h, value = parse(data)
+        if value is None:
+            return
+        if h.packet_id == 11 and value["car"] != h.player:
+            return
+        if h.overall_frame < self.floor.get((h.session, h.player), -1):
+            return
+        key = (h.session, h.player, h.packet_id, value.get("event"))
+        if h.overall_frame <= self.latest.get(key, -1):
+            return  # duplicate or out-of-order packet within this type
+        self.latest[key] = h.overall_frame
+        if h.packet_id == 1:
+            self.metadata[h.session] = value
+        elif h.packet_id == 3 and value["event"] == "FLBK":
+            target = value["rewind_time"]
+            if not math.isfinite(target) or target < 0:
+                raise PacketError("Invalid flashback timestamp")
+            self.rewind(h, target)
+            LOG.info("Flashback to %.2fs: queued dashboard correction", target)
+        elif h.packet_id in (2, 6):
+            if h.packet_id == 2:
+                clock_key = (h.session, h.player)
+                previous = self.lap_clock.get(clock_key)
+                if previous and h.time < previous:
+                    # Recover even when the one-shot FLBK event is lost over UDP.
+                    self.rewind(h, h.time)
+                self.lap_clock[clock_key] = h.time
+            frame_key = (h.session, h.player, h.overall_frame)
+            pair = self.frames.setdefault(frame_key, {})
+            pair[h.packet_id] = (h, value)
+            if 2 in pair and 6 in pair:
+                lap_header, lap = pair[2]
+                sample = {**lap, **pair[6][1], "session_time": lap_header.time}
+                if lap["lap_number"] > 0 and math.isfinite(lap["distance_m"]):
+                    if self.store.sample(lap_header, sample):
+                        lap_key = (h.session, h.player, lap["lap_number"])
+                        self.revisions[lap_key] = self.revisions.get(lap_key, 0) + 1
+                del self.frames[frame_key]
+            while len(self.frames) > 240:
+                self.frames.popitem(last=False)
+        elif h.packet_id == 11 and value["car"] == h.player:
+            for lap in value["laps"]:
+                lap_key = (h.session, h.player, lap["lap_number"])
+                metadata = self.metadata.get(h.session, {})
+                fingerprint = json.dumps([lap, metadata, self.revisions.get(lap_key, 0)], sort_keys=True)
+                if self.completed.get(lap_key) == fingerprint:
+                    continue
+                if self.store.complete(h, lap, metadata, self.driver):
+                    LOG.info("Queued lap %s: %.3fs (%s)", lap["lap_number"], lap["lap_time_ms"] / 1000,
+                             "valid" if lap["valid"] else "invalid")
+                self.completed[lap_key] = fingerprint
+
+
+def deliver_one(store, url, token):
+    row = store.pending()
+    if row is None:
+        return False
+    sequence, value = row
+    request = Request(url.rstrip("/") + "/api/events", data=value.encode(), method="POST",
+                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urlopen(request, timeout=5) as response:
+        if response.status != 200:
+            raise OSError(f"Unexpected HTTP status {response.status}")
+        receipt = json.loads(response.read(4096))
+        if receipt.get("id") != json.loads(value)["id"]:
+            raise OSError("Dashboard returned an incorrect event receipt")
+    store.acknowledge(sequence)
+    LOG.info("Delivered event %s (%s pending)", sequence, store.pending_count())
+    return True
+
+
+def sender(store, url, token, stop):
+    delay = 1
+    while not stop.is_set():
+        try:
+            if deliver_one(store, url, token):
+                delay = 1
+                continue
+            stop.wait(0.5)
+        except (OSError, HTTPError, URLError, ValueError) as error:
+            LOG.warning("Delivery failed; retained on disk (%s). Retry in %ss", error, delay)
+            stop.wait(delay)
+            delay = min(delay * 2, 30)
+
+
+def forward_address(value):
+    host, separator, port = value.rpartition(":")
+    if not separator or not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise argparse.ArgumentTypeError("Use HOST:PORT, e.g. 127.0.0.1:20777")
+    return host, int(port)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Record F1 25 UDP and send completed laps to Pitwall")
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=20778)
+    parser.add_argument("--server", required=True, help="Mac URL, e.g. http://192.168.1.20:8000")
+    parser.add_argument("--driver", default="Player")
+    parser.add_argument("--data-dir", type=Path, default=Path("data/collector"))
+    parser.add_argument("--forward", type=forward_address, action="append", default=[], help="Optional UDP consumer HOST:PORT")
+    args = parser.parse_args()
+    token = os.environ.get("PITWALL_TOKEN", "")
+    if not token or not args.server.startswith(("http://", "https://")):
+        parser.error("Set PITWALL_TOKEN and use an http:// or https:// server URL")
+    if len(args.driver) > 100:
+        parser.error("Driver name must be at most 100 characters")
+    for host, port in args.forward:
+        if port == args.port:
+            parser.error("Use a different port for forwarding to prevent a UDP loop")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    args.data_dir.mkdir(parents=True, exist_ok=True)
+    store = CaptureStore(args.data_dir / "capture.sqlite3")
+    processor = Processor(store, args.driver)
+    stop = threading.Event()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+    sock.bind((args.bind, args.port))  # Exclusive bind; never compete for another app's port.
+    sock.settimeout(1)
+    forward = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    worker = threading.Thread(target=sender, args=(store, args.server, token, stop), daemon=True)
+    worker.start()
+    name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + ".pwr"
+    LOG.info("Listening on %s:%s; recording %s; pending events: %s", args.bind, args.port, name, store.pending_count())
+    packets = rejected = 0
+    last_status = last_flush = time.monotonic()
+    try:
+        with (args.data_dir / name).open("xb") as recording:
+            recording.write(b"PWR1")
+            while True:
+                try:
+                    data, address = sock.recvfrom(65535)
+                except socket.timeout:
+                    data = None
+                now = time.monotonic()
+                if data is not None:
+                    recording.write(struct.pack("<dI", time.time(), len(data)))
+                    recording.write(data)
+                    packets += 1
+                    for destination in args.forward:
+                        try:
+                            forward.sendto(data, destination)
+                        except OSError as error:
+                            if packets % 120 == 1:
+                                LOG.warning("UDP forwarding failed: %s", error)
+                    try:
+                        processor.process(data)
+                    except PacketError as error:
+                        rejected += 1
+                        if rejected <= 3:
+                            LOG.warning("Recorded but did not decode packet: %s", error)
+                if now - last_flush >= 1:
+                    recording.flush()
+                    last_flush = now
+                if now - last_status >= 10:
+                    LOG.info("Packets %s; rejected %s; queued events %s%s", packets, rejected, store.pending_count(),
+                             "; waiting for game UDP" if not packets else "")
+                    last_status = now
+    except KeyboardInterrupt:
+        LOG.info("Stopping. Undelivered events remain on disk.")
+    finally:
+        stop.set()
+        worker.join(timeout=7)
+        sock.close()
+        forward.close()
+        store.close()
+
+
+if __name__ == "__main__":
+    main()

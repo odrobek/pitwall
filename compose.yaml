@@ -1,0 +1,13 @@
+services:
+  dashboard:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      PITWALL_TOKEN: ${PITWALL_TOKEN:?Set PITWALL_TOKEN}
+      PITWALL_ADMIN_TOKEN: ${PITWALL_ADMIN_TOKEN:?Set PITWALL_ADMIN_TOKEN}
+    volumes:
+      - pitwall-data:/data
+    restart: unless-stopped
+volumes:
+  pitwall-data:

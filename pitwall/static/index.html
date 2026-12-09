@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pitwall · Session laps</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><a class="brand" href="/">PITWALL<span class="brand-dot">■</span></a><div class="status"><span id="status-dot"></span><span id="status">Waiting for access token</span></div></header>
+<main>
+  <div class="intro"><div><p class="eyebrow">F1 25 / TELEMETRY</p><h1>Every lap. On record.</h1><p class="muted">Completed laps from your game PC, ready for review.</p></div><span class="tag">FIRST SLICE · 0.1</span></div>
+  <form id="connect"><label for="token">Dashboard access token</label><div class="connect-row"><input id="token" type="password" autocomplete="off" required placeholder="Enter PITWALL_TOKEN"><button>Connect</button><button id="disconnect" type="button" class="secondary">Disconnect</button></div><p class="muted small">Stored in this tab only. Laps refresh every 2 seconds.</p></form>
+  <div class="session-bar"><label for="session">Session</label><select id="session"><option value="">No sessions received</option></select></div>
+  <section class="metrics" aria-label="Session summary"><article><p class="eyebrow">LAPS RECEIVED</p><strong id="lap-count">—</strong></article><article><p class="eyebrow">BEST VALID LAP</p><strong id="best">—</strong></article><article><p class="eyebrow">LATEST LAP</p><strong id="latest">—</strong></article><article><p class="eyebrow">TOP SPEED</p><strong id="top">—</strong></article></section>
+  <section class="panel"><div class="panel-heading"><h2>Lap history</h2><span class="muted small">Select a lap to view its trace</span></div><div class="table-scroll"><table><thead><tr><th>Lap</th><th>Time</th><th>Δ best</th><th>Sector 1</th><th>Sector 2</th><th>Sector 3</th><th>Status</th><th>Samples</th></tr></thead><tbody id="laps"></tbody></table></div><div id="empty" class="empty"><div class="empty-mark">◷</div><h3>Ready when you are.</h3><p>Connect, then complete a lap with the collector running.<br>The Mac can be offline during capture; queued laps arrive when it returns.</p></div></section>
+  <section class="panel trace-panel"><div class="panel-heading"><h2 id="trace-title">Lap trace</h2><span class="muted small">Speed · km/h / lap distance · m</span></div><svg id="trace" role="img" aria-label="Speed by lap distance" viewBox="0 0 1000 230"><text x="40" y="120">Select a recorded lap.</text></svg><p class="muted small" id="trace-note">Only matching lap-data and telemetry frames are used. Capture can cover part of a lap.</p></section>
+  <footer>WINDOWS COLLECTOR → LAP API → MAC DASHBOARD<span>UDP 2025 / 2026</span></footer>
+</main>
+</body></html>
