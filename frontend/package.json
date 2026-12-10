@@ -8,6 +8,7 @@
     "test": "node --test server.test.mjs"
   },
   "dependencies": {
+    "@prometheus-io/client": "0.16.1",
     "next": "16.5.1",
     "react": "19.2.8",
     "react-dom": "19.2.8"

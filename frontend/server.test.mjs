@@ -13,7 +13,7 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   const server = spawn(process.execPath, [fileURLToPath(new URL("./node_modules/next/dist/bin/next", import.meta.url)), "start",
     fileURLToPath(new URL(".", import.meta.url)), "--hostname", "127.0.0.1", "--port", "0"], {
     env: { ...process.env, PITWALL_DATA_DIR: directory, PITWALL_TOKEN: "collector",
-      PITWALL_ADMIN_TOKEN: "admin" },
+      PITWALL_ADMIN_TOKEN: "admin", PITWALL_METRICS_TOKEN: "metrics" },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const closed = once(server, "close");
@@ -57,6 +57,17 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   assert.deepEqual(await (await post({ ...event, id: "rewind", kind: "rewind", from_lap: 1 })).json(),
     { id: "rewind", applied: false });
   assert.equal((await (await read("/api/laps")).json()).laps[0].id, "replacement");
+  assert.equal((await read("/metrics")).status, 401);
+  const readMetrics = token => fetch(url + "/metrics", {
+    headers: { Authorization: "Bearer " + token },
+  });
+  assert.equal((await readMetrics("admin")).status, 401);
+  const metrics = await readMetrics("metrics");
+  assert.equal(metrics.status, 200);
+  assert.match(metrics.headers.get("content-type"), /text\/plain|application\/openmetrics-text/);
+  const metricsText = await metrics.text();
+  assert.match(metricsText, /pitwall_http_request_duration_seconds_count\{method="GET",route="\/api\/laps",status="200"\} 3\b/);
+  assert.match(metricsText, /pitwall_http_request_duration_seconds_count\{method="POST",route="\/api\/events",status="401"\} 1\b/);
   const html = await (await fetch(url)).text();
   assert.doesNotMatch(html, /Dashboard token/);
   const script = html.match(/src="(\/_next\/static\/[^"]+\.js)"/)?.[1];

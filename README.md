@@ -112,6 +112,7 @@ PWR1 format: four bytes `PWR1`, followed by repeated records consisting of a lit
 | `GET /api/trace?collector=…&session=…&car=…&lap=…` | Public | Selected lap's sampled trace |
 | `POST /api/events` | `PITWALL_TOKEN` | Lap updates and flashback corrections |
 | `GET /api/admin/stats` | `PITWALL_ADMIN_TOKEN` | Request counts by method, route, HTTP status |
+| `GET /metrics` | `PITWALL_METRICS_TOKEN` | Prometheus request counts and duration histogram |
 
 Pass API credentials as `Authorization: Bearer TOKEN`. Do not put tokens in URLs. Lap summaries and traces are available to anyone who can reach the server. The services read their tokens from the environment.
 
@@ -137,6 +138,31 @@ npm test
 ```
 
 Python tests cover packet decoding, lap processing, replay, and the collector's delivery queue. Node tests cover the dashboard API, including authentication, duplicate delivery, rewind corrections, and static files.
+
+## Monitor the Render deployment
+
+Set `PITWALL_METRICS_TOKEN` to a dedicated random token in the Render service's environment and deploy the version with `/metrics`. The Prometheus config targets the Pitwall class deployment. For another deployment, change the hostname in `monitoring/prometheus.yml`.
+
+From the repo root on a Mac with Docker running, enter the same token to start the scraper:
+
+```zsh
+read -rs 'PITWALL_METRICS_TOKEN?Render metrics token: '
+echo
+PITWALL_METRICS_TOKEN="$PITWALL_METRICS_TOKEN" docker compose -f compose.monitoring.yaml up -d
+unset PITWALL_METRICS_TOKEN
+```
+
+Open [Prometheus targets](http://localhost:9090/targets) and confirm the `pitwall` target is **UP**. After generating traffic, open [the Prometheus query page](http://localhost:9090/query) to graph requests per second and estimated server-side p95 in milliseconds:
+
+```promql
+sum by (route, status) (rate(pitwall_http_request_duration_seconds_count{route!="/metrics"}[1m]))
+```
+
+```promql
+1000 * histogram_quantile(0.95, sum by (le) (rate(pitwall_http_request_duration_seconds_bucket{route="/api/laps",status="200"}[1m])))
+```
+
+Allow at least two scrapes before querying a rate. Server-side duration covers the API handler and its usage write. The cloud load test measures the request from the client, including network time.
 
 ## Current scope
 

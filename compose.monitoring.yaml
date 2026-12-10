@@ -1,0 +1,15 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.3
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    secrets:
+      - pitwall_metrics_token
+secrets:
+  pitwall_metrics_token:
+    environment: PITWALL_METRICS_TOKEN
+volumes:
+  prometheus-data:
