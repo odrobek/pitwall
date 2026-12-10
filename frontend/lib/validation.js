@@ -9,7 +9,7 @@ export function validEvent(event) {
   if (event.kind === "rewind") return integer(event.from_lap, 1, 100);
   const lap = event.lap;
   return event.kind === "lap" && object(lap)
-    && integer(lap.lap_number, 1, 100) && integer(lap.lap_time_ms, 1, 86400000)
+    && integer(lap.lap_number, 1, 100) && integer(lap.lap_time_ms, 0, 86400000)
     && Array.isArray(lap.sectors_ms) && lap.sectors_ms.length === 3
     && lap.sectors_ms.every(v => integer(v, 0, 86400000))
     && typeof lap.valid === "boolean" && typeof lap.driver === "string" && lap.driver.length <= 100

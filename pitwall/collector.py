@@ -34,7 +34,11 @@ class Processor:
         self.completed = {}
         self.setups = {}
         self.wear = {}
+        self.drivers = {}
         self.current_laps = {}
+        self.current_sectors = {}
+        self.lap_sectors = {}
+        self.result_status = {}
         self.lap_conditions = {}
 
     def rewind(self, header, target):
@@ -45,8 +49,12 @@ class Processor:
         car = (header.session, header.player)
         self.lap_clock.pop(car, None)
         self.current_laps.pop(car, None)
+        self.current_sectors.pop(car, None)
+        self.result_status.pop(car, None)
         self.wear.pop(car, None)
         self.setups.pop(car, None)
+        for key in [k for k in self.lap_sectors if k[:2] == car]:
+            del self.lap_sectors[key]
         for key, (timestamp, _) in list(self.lap_conditions.items()):
             if key[:2] == car and timestamp >= target:
                 del self.lap_conditions[key]
@@ -68,7 +76,10 @@ class Processor:
             return  # duplicate or out-of-order packet within this type
         self.latest[key] = h.overall_frame
         car = (h.session, h.player)
-        if h.packet_id == 5:
+        if h.packet_id == 4:
+            if value["driver"]:
+                self.drivers[car] = value["driver"]
+        elif h.packet_id == 5:
             if self.setups.get(car) != value:
                 self.store.save_setup(h, value)
                 self.setups[car] = value
@@ -103,6 +114,45 @@ class Processor:
                         conditions.update(wear)
                     self.lap_conditions[(*car, prior)] = (h.time, conditions)
                 self.current_laps[car] = current
+
+                sector = value["sector"]
+                prior_sector = self.current_sectors.get(car)
+                if current > 0:
+                    s1 = value["sector1_ms"]
+                    s2 = value["sector2_ms"] if sector == 2 else 0
+                    valid = not value["invalid"]
+                    self.lap_sectors[(*car, current)] = (s1, s2, valid)
+                    if prior == current and prior_sector is not None and sector > prior_sector and sector in (1, 2):
+                        conditions = {}
+                        if car in self.setups:
+                            conditions["setup"] = self.setups[car]
+                        metadata = {**self.metadata.get(h.session, {}), **conditions}
+                        partial = {"lap_number": current, "lap_time_ms": 0,
+                                   "sectors_ms": [s1, s2, 0], "valid": valid}
+                        if self.store.complete(h, partial, metadata, self.drivers.get(car) or self.driver):
+                            LOG.info("Queued lap %s sector %s", current, sector)
+                self.current_sectors[car] = sector
+
+                prior_status = self.result_status.get(car)
+                status = value["result_status"]
+                if status == 3 and prior_status != 3 and current > 0 and value["last_lap_time_ms"] > 0:
+                    lap_key = (*car, current)
+                    s1, s2, valid = self.lap_sectors.get(lap_key, (0, 0, not value["invalid"]))
+                    lap_ms = value["last_lap_time_ms"]
+                    s3 = max(0, lap_ms - s1 - s2) if (s1 and s2) else 0
+                    conditions = {}
+                    if car in self.setups:
+                        conditions["setup"] = self.setups[car]
+                    wear_lap, wear = self.wear.get(car, (None, {}))
+                    if wear_lap == current:
+                        conditions.update(wear)
+                    metadata = {**self.metadata.get(h.session, {}), **conditions}
+                    finished = {"lap_number": current, "lap_time_ms": lap_ms,
+                                "sectors_ms": [s1, s2, s3], "valid": valid}
+                    if self.store.complete(h, finished, metadata, self.drivers.get(car) or self.driver):
+                        LOG.info("Queued final lap %s: %.3fs (%s)", current, lap_ms / 1000,
+                                 "valid" if valid else "invalid")
+                self.result_status[car] = status
             frame_key = (h.session, h.player, h.overall_frame)
             pair = self.frames.setdefault(frame_key, {})
             pair[h.packet_id] = (h, value)
@@ -133,7 +183,7 @@ class Processor:
                 fingerprint = json.dumps([lap, metadata, self.revisions.get(lap_key, 0)], sort_keys=True)
                 if self.completed.get(lap_key) == fingerprint:
                     continue
-                if self.store.complete(h, lap, metadata, self.driver):
+                if self.store.complete(h, lap, metadata, self.drivers.get(car) or self.driver):
                     LOG.info("Queued lap %s: %.3fs (%s)", lap["lap_number"], lap["lap_time_ms"] / 1000,
                              "valid" if lap["valid"] else "invalid")
                 self.completed[lap_key] = fingerprint
@@ -178,19 +228,39 @@ def forward_address(value):
     return host, int(port)
 
 
+def load_dotenv(path=Path(".env")):
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
 def main():
+    load_dotenv()
+    env_forward = [forward_address(x.strip()) for x in os.environ.get("PITWALL_FORWARD", "").split(",") if x.strip()]
     parser = argparse.ArgumentParser(description="Record F1 25 UDP and send completed laps to Pitwall")
-    parser.add_argument("--bind", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=20778)
-    parser.add_argument("--server", required=True, help="Mac URL, e.g. http://192.168.1.20:8000")
-    parser.add_argument("--driver", default="Player")
-    parser.add_argument("--data-dir", type=Path, default=Path("data/collector"))
-    parser.add_argument("--forward", type=forward_address, action="append", default=[], help="Optional UDP consumer HOST:PORT")
+    parser.add_argument("--bind", default=os.environ.get("PITWALL_BIND", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PITWALL_PORT", "20778")))
+    parser.add_argument("--server", default=os.environ.get("PITWALL_SERVER", ""), help="Mac URL, e.g. http://192.168.1.20:8000")
+    parser.add_argument("--driver", default=os.environ.get("PITWALL_DRIVER", "Player"))
+    parser.add_argument("--data-dir", type=Path, default=Path(os.environ.get("PITWALL_DATA_DIR", "data/collector")))
+    parser.add_argument("--forward", type=forward_address, action="append", default=None, help="Optional UDP consumer HOST:PORT")
     parser.add_argument("--record-raw", action="store_true", help="Save incoming UDP packets for replay")
     args = parser.parse_args()
+    if args.forward is None:
+        args.forward = env_forward
     token = os.environ.get("PITWALL_TOKEN", "")
     if not token or not args.server.startswith(("http://", "https://")):
-        parser.error("Set PITWALL_TOKEN and use an http:// or https:// server URL")
+        parser.error("Set PITWALL_TOKEN and PITWALL_SERVER (or --server) with an http:// or https:// URL")
     if len(args.driver) > 100:
         parser.error("Driver name must be at most 100 characters")
     for host, port in args.forward:

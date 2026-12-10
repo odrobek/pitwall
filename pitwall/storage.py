@@ -79,6 +79,8 @@ class CaptureStore:
             old = self.db.execute("SELECT value FROM snapshots WHERE session=? AND car=? AND lap=?", key).fetchone()
             if old:
                 previous = json.loads(old[0])
+                if lap["lap_time_ms"] == 0 and previous.get("lap_time_ms", 0) > 0:
+                    return False
                 for field in ("setup", "tyre_wear_pct"):
                     if field in previous:
                         value.setdefault(field, previous[field])

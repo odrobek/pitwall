@@ -111,7 +111,7 @@ class PipelineTests(unittest.TestCase):
                 parse(data[:-1])
         for _, data in synthetic(laps=3, points=6, session=900, udp_format=2026, player=23):
             self.processor.process(data)
-        events = self.pending()
+        events = [e for e in self.pending() if e["lap"]["lap_time_ms"] > 0]
         self.assertEqual(len(events), 3)
         self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
         for event in events:
@@ -122,7 +122,7 @@ class PipelineTests(unittest.TestCase):
         for _, data in synthetic(laps=3, points=6, session=901, udp_format=2026, player=23):
             data[2] = 25  # Observed on the Windows F1 25: 2026 Season Pack capture.
             self.processor.process(data)
-        events = self.pending()
+        events = [e for e in self.pending() if e["lap"]["lap_time_ms"] > 0]
         self.assertEqual(len(events), 3)
         self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
         for event in events:
@@ -130,9 +130,10 @@ class PipelineTests(unittest.TestCase):
 
     def test_exit_history_uid_zero_is_ignored(self):
         self.feed(laps=1)
+        before = len(self.pending())
         history = list(synthetic(laps=1, points=6, session=0))[-1][1]
         self.processor.process(history)
-        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(len(self.pending()), before)
 
     def test_format_specific_bounds_and_raw_only_2026_packet(self):
         for udp_format, bad_player in ((2025, 22), (2026, 24)):
@@ -148,7 +149,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_history_captures_final_invalid_and_partial_laps(self):
         self.feed()
-        events = self.pending()
+        events = [e for e in self.pending() if e["lap"]["lap_time_ms"] > 0]
         self.assertEqual(len(events), 3)
         self.assertEqual([e["lap"]["lap_number"] for e in events], [1, 2, 3])
         self.assertEqual([e["lap"]["valid"] for e in events], [True, False, True])
@@ -166,8 +167,9 @@ class PipelineTests(unittest.TestCase):
             self.processor.process(data)
         for _, data in reversed(stream):
             self.processor.process(data)
-        self.assertEqual(len(self.pending()), 1)
-        self.assertEqual(self.pending()[0]["lap"]["sample_count"], 4)
+        completed = [e for e in self.pending() if e["lap"]["lap_time_ms"] > 0]
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(completed[0]["lap"]["sample_count"], 4)
 
     def test_exact_frame_join_does_not_reuse_stale_telemetry(self):
         lap = packet(2, 1, 1)
@@ -181,16 +183,18 @@ class PipelineTests(unittest.TestCase):
         self.feed(laps=1)
         identity = self.capture.collector_id
         original = self.capture.pending()
+        count = self.capture.pending_count()
         self.capture.close()
         self.capture = CaptureStore(self.path / "capture.sqlite3")
         self.processor = Processor(self.capture, "Alex")
         self.feed(laps=1)
         self.assertEqual(identity, self.capture.collector_id)
         self.assertEqual(original, self.capture.pending())
-        self.assertEqual(self.capture.pending_count(), 1)
+        self.assertEqual(self.capture.pending_count(), count)
 
     def test_flashback_deletes_future_and_rejects_old_history(self):
         self.feed()
+        before_flashback = self.capture.pending_count()
         flashback = packet(3, 1000, 270, session=100)
         flashback[29:33] = b"FLBK"
         struct.pack_into("<If", flashback, 33, 2, 30)
@@ -202,7 +206,7 @@ class PipelineTests(unittest.TestCase):
         old_history = list(synthetic(laps=1, points=6, session=100))[-1][1]
         struct.pack_into("<I", old_history, 23, 500)
         self.processor.process(old_history)
-        self.assertEqual(self.capture.pending_count(), 4)
+        self.assertEqual(self.capture.pending_count(), before_flashback + 1)
         self.assertEqual(self.capture.db.execute("SELECT max(game_time) FROM samples").fetchone()[0] <= 30, True)
 
     def test_missing_flashback_event_detected_by_lap_clock(self):
@@ -214,7 +218,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_trace_is_bounded_and_preserves_endpoints(self):
         self.feed(laps=1, points=650)
-        lap = self.pending()[0]["lap"]
+        lap = self.pending()[-1]["lap"]
         self.assertEqual(lap["sample_count"], 650)
         self.assertLessEqual(len(lap["trace"]), 600)
         self.assertAlmostEqual(lap["trace"][0]["distance_m"], 0)
@@ -248,7 +252,48 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(self.capture.pending(), (sequence, payload))
                 else:
                     self.assertTrue(deliver_one(self.capture, "http://test", "test-key"))
-        self.assertIsNone(self.capture.pending())
+        self.assertNotEqual(self.capture.pending(), (sequence, payload))
+
+    def test_final_lap_finished_without_packet_11(self):
+        def lap_pkt(frame, sector, s1_ms, s2_ms, last_ms, result_status):
+            data = packet(2, frame, float(frame), session=200)
+            o = 29
+            struct.pack_into("<IIHBHB", data, o, last_ms, frame * 1000, s1_ms, 0, s2_ms, 0)
+            data[o + 33] = 1
+            data[o + 36] = sector
+            data[o + 45] = result_status
+            return data
+
+        self.processor.process(lap_pkt(1, 0, 0, 0, 0, 2))
+        self.processor.process(lap_pkt(2, 1, 28000, 0, 0, 2))
+        self.processor.process(lap_pkt(3, 2, 28000, 31000, 0, 2))
+        self.processor.process(lap_pkt(4, 2, 28000, 31000, 88000, 3))
+
+        events = self.pending()
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[0]["lap"]["sectors_ms"], [28000, 0, 0])
+        self.assertEqual(events[1]["lap"]["sectors_ms"], [28000, 31000, 0])
+        self.assertEqual(events[2]["lap"]["lap_time_ms"], 88000)
+        self.assertEqual(events[2]["lap"]["sectors_ms"], [28000, 31000, 29000])
+
+    def test_participants_packet_sets_in_game_driver_name(self):
+        participants = bytearray(1470)
+        struct.pack_into("<HBBBBBQfIIBB", participants, 0, 2026, 25, 1, 0, 1, 4,
+                         300, 1.0, 1, 1, 5, 255)
+        participants[29] = 24
+        o = 30 + 5 * 60 + 10
+        participants[o:o + 9] = b"Hamilton\x00"
+        self.processor.process(participants)
+
+        history = bytearray(1460)
+        struct.pack_into("<HBBBBBQfIIBB", history, 0, 2026, 25, 1, 0, 1, 11,
+                         300, 90.0, 2, 2, 5, 255)
+        history[29:31] = bytes((5, 1))
+        struct.pack_into("<I", history, 36, 89500)
+        self.processor.process(history)
+
+        event, = self.pending()
+        self.assertEqual(event["lap"]["driver"], "Hamilton")
 
 
 if __name__ == "__main__":
