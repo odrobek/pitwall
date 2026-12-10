@@ -9,9 +9,9 @@ import time
 
 
 def packet(kind, frame, game_time=0, *, player=0, session=123456789, udp_format=2025):
-    sizes = {1: 753, 2: 1285, 3: 45, 6: 1352, 11: 1460}
+    sizes = {1: 753, 2: 1285, 3: 45, 6: 1352, 7: 1239, 10: 1041, 11: 1460}
     if udp_format == 2026:
-        sizes = {1: 926, 2: 1399, 3: 45, 6: 1448, 11: 1460}
+        sizes = {1: 926, 2: 1399, 3: 45, 6: 1448, 7: 1445, 10: 1133, 11: 1460}
     data = bytearray(sizes[kind])
     struct.pack_into("<HBBBBBQfIIBB", data, 0, udp_format, udp_format % 100, 1, 0, 1, kind,
                      session, game_time, frame, frame, player, 255)
@@ -55,6 +55,14 @@ def synthetic(laps=3, points=180, session=None, udp_format=2025, player=0):
         history.append((duration, lap != 2))
         elapsed += duration / 1000
         frame += 1
+        status = packet(7, frame, elapsed, session=uid, udp_format=udp_format, player=player)
+        struct.pack_into("<f", status, 34 + player * (59 if udp_format == 2026 else 55),
+                         max(0, 105 - lap * 2.3))
+        yield 0, status
+        damage = packet(10, frame, elapsed, session=uid, udp_format=udp_format, player=player)
+        struct.pack_into("<4f", damage, 29 + player * 46,
+                         *(min(100, lap * wear) for wear in (1.9, 1.7, 2.3, 2.1)))
+        yield 0, damage
         h = packet(11, frame, elapsed, session=uid, udp_format=udp_format, player=player)
         h[29] = player
         h[30] = min(100, len(history) + (lap < laps))

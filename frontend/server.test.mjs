@@ -33,7 +33,8 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   const event = {
     id: "event", collector_id: "pc", session_uid: "session", car_index: 0, kind: "lap",
     lap: { lap_number: 1, lap_time_ms: 90000, sectors_ms: [30000, 30000, 30000],
-      valid: true, driver: "Olek", sample_count: 0, trace: [], tyre_wear_pct: [1, 2, 3, 4] },
+      valid: true, driver: "Olek", sample_count: 0, trace: [], tyre_wear_pct: [1, 2, 3, 4],
+      fuel_remaining_kg: 12.75 },
   };
   const post = (value, token = "collector") => fetch(url + "/api/events", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
@@ -41,11 +42,13 @@ test("collector delivery, lap and trace reads, auth, and rewind", { timeout: 150
   });
   assert.equal((await post(event, "bad")).status, 401);
   assert.equal((await post({ ...event, lap: { ...event.lap, tyre_wear_pct: [-1] } })).status, 400);
+  assert.equal((await post({ ...event, lap: { ...event.lap, fuel_remaining_kg: -1 } })).status, 400);
   assert.deepEqual(await (await post(event)).json(), { id: "event", applied: true });
   assert.deepEqual(await (await post(event)).json(), { id: "event", applied: false });
   const read = path => fetch(url + path);
   const { laps } = await (await read("/api/laps")).json();
   assert.deepEqual(laps[0].lap.tyre_wear_pct, [1, 2, 3, 4]);
+  assert.equal(laps[0].lap.fuel_remaining_kg, 12.75);
   assert.equal("trace" in laps[0].lap, false);
   assert.deepEqual(await (await read("/api/trace?collector=pc&session=session&car=0&lap=1")).json(), { trace: [] });
   assert.equal((await fetch(url + "/api/admin/stats")).status, 401);

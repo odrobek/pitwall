@@ -21,6 +21,7 @@ export function validEvent(event) {
       && Object.values(lap.setup).every(v => number(v, -1e6, 1e6))))
     && (!("tyre_wear_pct" in lap) || (Array.isArray(lap.tyre_wear_pct) && lap.tyre_wear_pct.length === 4
       && lap.tyre_wear_pct.every(v => number(v, 0, 100))))
+    && (!("fuel_remaining_kg" in lap) || number(lap.fuel_remaining_kg, 0, 1000))
     && Array.isArray(lap.trace) && lap.trace.length <= 600
     && lap.trace.every(sample => object(sample)
       && ["distance_m", "speed_kph", "throttle", "brake", "steer", "lap_time_ms"]

@@ -105,6 +105,8 @@ PWR1 format: four bytes `PWR1`, followed by repeated records consisting of a lit
 
 ## API and access
 
+The dashboard can plot speed, throttle, brake, or both pedals by distance. Tyre wear (each corner, all four, or their average) and fuel remaining are shown across completed laps. Fuel remaining requires a new capture with the updated collector and comes from the latest car-status sample for each lap. The setup's fuel load is shown separately.
+
 | Method / path | Access | Purpose |
 | --- | --- | --- |
 | `GET /health` | Public | Service availability |

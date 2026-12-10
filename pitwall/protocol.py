@@ -10,8 +10,8 @@ import struct
 
 HEADER = struct.Struct("<HBBBBBQfIIBB")
 SIZES = {
-    2025: {1: 753, 2: 1285, 3: 45, 4: 1284, 5: 1133, 6: 1352, 10: 1041, 11: 1460},
-    2026: {1: 926, 2: 1399, 3: 45, 4: 1470, 5: 1233, 6: 1448, 10: 1133, 11: 1460},
+    2025: {1: 753, 2: 1285, 3: 45, 4: 1284, 5: 1133, 6: 1352, 7: 1239, 10: 1041, 11: 1460},
+    2026: {1: 926, 2: 1399, 3: 45, 4: 1470, 5: 1233, 6: 1448, 7: 1445, 10: 1133, 11: 1460},
 }
 SETUP = struct.Struct("<4B4f9B4fBf")
 SETUP_FIELDS = (
@@ -88,6 +88,12 @@ def parse(data: bytes):
         if not all(0 <= value <= 100 for value in wear):
             raise PacketError("Invalid tyre wear")
         return h, {"tyre_wear_pct": [round(value, 2) for value in wear]}
+    if kind == 7:
+        stride = (sizes[kind] - HEADER.size) // cars
+        fuel, = struct.unpack_from("<f", data, HEADER.size + player * stride + 5)
+        if not 0 <= fuel <= 1000:
+            raise PacketError("Invalid fuel mass")
+        return h, {"fuel_remaining_kg": round(fuel, 3)}
     if kind == 6:
         speed, throttle, steer, brake, clutch, gear, rpm, drs = struct.unpack_from("<HfffBbHB", data, 29 + player * (59 if fmt == 2026 else 60))
         if not all(math.isfinite(x) for x in (throttle, steer, brake)):

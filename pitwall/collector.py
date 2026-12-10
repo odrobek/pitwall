@@ -33,7 +33,7 @@ class Processor:
         self.revisions = {}
         self.completed = {}
         self.setups = {}
-        self.wear = {}
+        self.conditions = {}
         self.drivers = {}
         self.current_laps = {}
         self.current_sectors = {}
@@ -51,13 +51,22 @@ class Processor:
         self.current_laps.pop(car, None)
         self.current_sectors.pop(car, None)
         self.result_status.pop(car, None)
-        self.wear.pop(car, None)
+        self.conditions.pop(car, None)
         self.setups.pop(car, None)
         for key in [k for k in self.lap_sectors if k[:2] == car]:
             del self.lap_sectors[key]
         for key, (timestamp, _) in list(self.lap_conditions.items()):
             if key[:2] == car and timestamp >= target:
                 del self.lap_conditions[key]
+
+    def conditions_for_lap(self, car, lap):
+        conditions = {}
+        if car in self.setups:
+            conditions["setup"] = self.setups[car]
+        for sample_lap, sample in self.conditions.get(car, {}).values():
+            if sample_lap == lap:
+                conditions.update(sample)
+        return conditions
 
     def process(self, data):
         h, value = parse(data)
@@ -83,10 +92,10 @@ class Processor:
             if self.setups.get(car) != value:
                 self.store.save_setup(h, value)
                 self.setups[car] = value
-        elif h.packet_id == 10:
+        elif h.packet_id in (7, 10):
             current = self.current_laps.get(car)
             if current:
-                self.wear[car] = (current, value)
+                self.conditions.setdefault(car, {})[h.packet_id] = (current, value)
         elif h.packet_id == 1:
             self.metadata[h.session] = value
         elif h.packet_id == 3 and value["event"] == "FLBK":
@@ -106,13 +115,7 @@ class Processor:
                 prior = self.current_laps.get(car)
                 current = value["lap_number"]
                 if prior and current == prior + 1:
-                    conditions = {}
-                    if car in self.setups:
-                        conditions["setup"] = self.setups[car]
-                    wear_lap, wear = self.wear.pop(car, (None, {}))
-                    if wear_lap == prior:
-                        conditions.update(wear)
-                    self.lap_conditions[(*car, prior)] = (h.time, conditions)
+                    self.lap_conditions[(*car, prior)] = (h.time, self.conditions_for_lap(car, prior))
                 self.current_laps[car] = current
 
                 sector = value["sector"]
@@ -140,12 +143,7 @@ class Processor:
                     s1, s2, valid = self.lap_sectors.get(lap_key, (0, 0, not value["invalid"]))
                     lap_ms = value["last_lap_time_ms"]
                     s3 = max(0, lap_ms - s1 - s2) if (s1 and s2) else 0
-                    conditions = {}
-                    if car in self.setups:
-                        conditions["setup"] = self.setups[car]
-                    wear_lap, wear = self.wear.get(car, (None, {}))
-                    if wear_lap == current:
-                        conditions.update(wear)
+                    conditions = self.conditions_for_lap(car, current)
                     metadata = {**self.metadata.get(h.session, {}), **conditions}
                     finished = {"lap_number": current, "lap_time_ms": lap_ms,
                                 "sectors_ms": [s1, s2, s3], "valid": valid}
@@ -171,12 +169,7 @@ class Processor:
                 lap_key = (h.session, h.player, lap["lap_number"])
                 if lap_key not in self.lap_conditions and self.current_laps.get(car) == lap["lap_number"]:
                     # A final lap can appear in history before the lap counter advances.
-                    conditions = {}
-                    if car in self.setups:
-                        conditions["setup"] = self.setups[car]
-                    wear_lap, wear = self.wear.get(car, (None, {}))
-                    if wear_lap == lap["lap_number"]:
-                        conditions.update(wear)
+                    conditions = self.conditions_for_lap(car, lap["lap_number"])
                     self.lap_conditions[lap_key] = (h.time, conditions)
                 _, conditions = self.lap_conditions.get(lap_key, (None, {}))
                 metadata = {**self.metadata.get(h.session, {}), **conditions}

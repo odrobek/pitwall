@@ -31,7 +31,7 @@ class PipelineTests(unittest.TestCase):
     def pending(self):
         return [json.loads(r[0]) for r in self.capture.db.execute("SELECT value FROM outbox ORDER BY sequence")]
 
-    def test_setup_changes_and_wear_at_lap_end(self):
+    def test_setup_changes_wear_and_fuel_at_lap_end(self):
         def car_packet(kind, size, frame):
             data = bytearray(size)
             struct.pack_into("<HBBBBBQfIIBB", data, 0, 2026, 25, 1, 0, 1, kind,
@@ -49,9 +49,15 @@ class PipelineTests(unittest.TestCase):
         wear = car_packet(10, 1133, 4)
         struct.pack_into("<4f", wear, 29 + 23 * 46, 10, 20, 30, 40)
         self.processor.process(wear)
+        status = car_packet(7, 1445, 4)
+        struct.pack_into("<f", status, 34 + 23 * 59, 12.75)
+        self.processor.process(status)
         struct.pack_into("<I", lap, 23, 5)
         lap[29 + 23 * 57 + 33] = 2
         self.processor.process(lap)
+        struct.pack_into("<I", status, 23, 6)
+        struct.pack_into("<f", status, 34 + 23 * 59, 12.25)
+        self.processor.process(status)
         struct.pack_into("<I", setup, 23, 6)
         setup[29 + 23 * 50] = 30
         self.processor.process(setup)
@@ -63,6 +69,7 @@ class PipelineTests(unittest.TestCase):
         event, = self.pending()
         self.assertEqual(event["lap"]["setup"]["front_wing"], 24)
         self.assertEqual(event["lap"]["tyre_wear_pct"], [10, 20, 30, 40])
+        self.assertEqual(event["lap"]["fuel_remaining_kg"], 12.75)
         count, = self.capture.db.execute("SELECT count(*) FROM setups").fetchone()
         self.assertEqual(count, 2)
 
@@ -73,6 +80,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(h.session, "18446744073709551615")
         self.assertEqual((value["speed_kph"], value["gear"], value["rpm"]), (312, -1, 12001))
         self.assertEqual(value["steer"], -0.5)
+        status = packet(7, 1, player=21)
+        struct.pack_into("<f", status, 34 + 21 * 55, 20.125)
+        self.assertEqual(parse(status)[1]["fuel_remaining_kg"], 20.125)
         history = packet(11, 2)
         history[30] = 2
         struct.pack_into("<IHBHBHBB", history, 36, 210123, 10000, 1, 11000, 1, 9123, 1, 14)

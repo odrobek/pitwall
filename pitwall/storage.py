@@ -81,7 +81,7 @@ class CaptureStore:
                 previous = json.loads(old[0])
                 if lap["lap_time_ms"] == 0 and previous.get("lap_time_ms", 0) > 0:
                     return False
-                for field in ("setup", "tyre_wear_pct"):
+                for field in ("setup", "tyre_wear_pct", "fuel_remaining_kg"):
                     if field in previous:
                         value.setdefault(field, previous[field])
             encoded = json.dumps(value, sort_keys=True, allow_nan=False)
