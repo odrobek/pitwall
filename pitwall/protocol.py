@@ -63,11 +63,13 @@ def parse(data: bytes):
         return h, {"track_id": track, "session_type": session_type, "track_length_m": length}
     if kind == 2:
         o = 29 + player * 57
-        last, current = struct.unpack_from("<II", data, o)
+        last, current, s1_ms, s1_min, s2_ms, s2_min = struct.unpack_from("<IIHBHB", data, o)
         distance = struct.unpack_from("<f", data, o + 20)[0]
-        return h, {"lap_number": data[o + 33], "lap_time_ms": current,
-                   "distance_m": distance, "invalid": bool(data[o + 37]),
-                   "pit_status": data[o + 34], "driver_status": data[o + 44]}
+        return h, {"lap_number": data[o + 33], "lap_time_ms": current, "last_lap_time_ms": last,
+                   "distance_m": distance, "sector": data[o + 36],
+                   "sector1_ms": s1_min * 60000 + s1_ms, "sector2_ms": s2_min * 60000 + s2_ms,
+                   "invalid": bool(data[o + 37]),
+                   "pit_status": data[o + 34], "driver_status": data[o + 44], "result_status": data[o + 45]}
     if kind == 3:
         code = data[29:33].decode("ascii", errors="replace")
         return h, {"event": code, "rewind_time": struct.unpack_from("<f", data, 37)[0] if code == "FLBK" else None}

@@ -35,6 +35,9 @@ class Processor:
         self.setups = {}
         self.wear = {}
         self.current_laps = {}
+        self.current_sectors = {}
+        self.lap_sectors = {}
+        self.result_status = {}
         self.lap_conditions = {}
 
     def rewind(self, header, target):
@@ -45,8 +48,12 @@ class Processor:
         car = (header.session, header.player)
         self.lap_clock.pop(car, None)
         self.current_laps.pop(car, None)
+        self.current_sectors.pop(car, None)
+        self.result_status.pop(car, None)
         self.wear.pop(car, None)
         self.setups.pop(car, None)
+        for key in [k for k in self.lap_sectors if k[:2] == car]:
+            del self.lap_sectors[key]
         for key, (timestamp, _) in list(self.lap_conditions.items()):
             if key[:2] == car and timestamp >= target:
                 del self.lap_conditions[key]
@@ -103,6 +110,45 @@ class Processor:
                         conditions.update(wear)
                     self.lap_conditions[(*car, prior)] = (h.time, conditions)
                 self.current_laps[car] = current
+
+                sector = value["sector"]
+                prior_sector = self.current_sectors.get(car)
+                if current > 0:
+                    s1 = value["sector1_ms"]
+                    s2 = value["sector2_ms"] if sector == 2 else 0
+                    valid = not value["invalid"]
+                    self.lap_sectors[(*car, current)] = (s1, s2, valid)
+                    if prior == current and prior_sector is not None and sector > prior_sector and sector in (1, 2):
+                        conditions = {}
+                        if car in self.setups:
+                            conditions["setup"] = self.setups[car]
+                        metadata = {**self.metadata.get(h.session, {}), **conditions}
+                        partial = {"lap_number": current, "lap_time_ms": 0,
+                                   "sectors_ms": [s1, s2, 0], "valid": valid}
+                        if self.store.complete(h, partial, metadata, self.driver):
+                            LOG.info("Queued lap %s sector %s", current, sector)
+                self.current_sectors[car] = sector
+
+                prior_status = self.result_status.get(car)
+                status = value["result_status"]
+                if status == 3 and prior_status != 3 and current > 0 and value["last_lap_time_ms"] > 0:
+                    lap_key = (*car, current)
+                    s1, s2, valid = self.lap_sectors.get(lap_key, (0, 0, not value["invalid"]))
+                    lap_ms = value["last_lap_time_ms"]
+                    s3 = max(0, lap_ms - s1 - s2) if (s1 and s2) else 0
+                    conditions = {}
+                    if car in self.setups:
+                        conditions["setup"] = self.setups[car]
+                    wear_lap, wear = self.wear.get(car, (None, {}))
+                    if wear_lap == current:
+                        conditions.update(wear)
+                    metadata = {**self.metadata.get(h.session, {}), **conditions}
+                    finished = {"lap_number": current, "lap_time_ms": lap_ms,
+                                "sectors_ms": [s1, s2, s3], "valid": valid}
+                    if self.store.complete(h, finished, metadata, self.driver):
+                        LOG.info("Queued final lap %s: %.3fs (%s)", current, lap_ms / 1000,
+                                 "valid" if valid else "invalid")
+                self.result_status[car] = status
             frame_key = (h.session, h.player, h.overall_frame)
             pair = self.frames.setdefault(frame_key, {})
             pair[h.packet_id] = (h, value)
