@@ -16,7 +16,7 @@ Use UDP **format 2026** with the F1 25: 2026 Season Pack. Format 2025 is also su
 
 Install Node.js 24 or later. The Mac app uses Next.js.
 
-Copy `.env.example` to `.env` on the Mac and set the three tokens. On Windows, create a `.env` containing the same `PITWALL_TOKEN`.
+Copy `.env.example` to `.env` on the Mac and set the collector and admin tokens. On Windows, create a `.env` containing the same `PITWALL_TOKEN`.
 
 ```bash
 npm --prefix frontend ci
@@ -24,7 +24,7 @@ npm run build
 npm run start
 ```
 
-Open [http://localhost:8000](http://localhost:8000) and enter the `PITWALL_DASHBOARD_TOKEN` from the Mac’s `.env`. The browser remembers it for the tab. Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144`. Replace it with your Mac’s address.
+Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144`. Replace it with your Mac’s address.
 
 ## 2. Start the Windows collector
 
@@ -108,12 +108,12 @@ PWR1 format: four bytes `PWR1`, followed by repeated records consisting of a lit
 | Method / path | Access | Purpose |
 | --- | --- | --- |
 | `GET /health` | Public | Service availability |
-| `GET /api/laps` | Dashboard or collector token | Latest 200 lap summaries across sessions |
-| `GET /api/trace?collector=…&session=…&car=…&lap=…` | Dashboard or collector token | Selected lap's sampled trace |
+| `GET /api/laps` | Public | Latest 200 lap summaries across sessions |
+| `GET /api/trace?collector=…&session=…&car=…&lap=…` | Public | Selected lap's sampled trace |
 | `POST /api/events` | `PITWALL_TOKEN` | Lap updates and flashback corrections |
 | `GET /api/admin/stats` | `PITWALL_ADMIN_TOKEN` | Request counts by method, route, HTTP status |
 
-Pass API credentials as `Authorization: Bearer TOKEN`. Do not put tokens in URLs. The browser uses the read-only `PITWALL_DASHBOARD_TOKEN`. Keep it distinct from the collector and admin tokens. The services read their tokens from the environment.
+Pass API credentials as `Authorization: Bearer TOKEN`. Do not put tokens in URLs. Lap summaries and traces are available to anyone who can reach the server. The services read their tokens from the environment.
 
 ```bash
 curl -H "Authorization: Bearer $PITWALL_ADMIN_TOKEN" http://localhost:8000/api/admin/stats
@@ -129,7 +129,7 @@ The Mac service can also run in Docker. The Windows UDP collector remains a nati
 docker compose up --build
 ```
 
-Set all three token environment variables before running Compose. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` if you want to keep laps.
+Set both token environment variables before running Compose. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` if you want to keep laps.
 
 ```bash
 uv run python -m unittest discover -s tests -v
@@ -160,4 +160,4 @@ npm run dev
 
 Open [http://localhost:8000](http://localhost:8000). The dashboard and API share port 8000 in development and production. For production, run `npm run build` before `npm run start`. Run `npm test` after building to test the production app.
 
-To customize the browser title, copy `frontend/.env.example` to `frontend/.env.local` and set `NEXT_PUBLIC_DASHBOARD_NAME`. Restart development or rebuild production after changing it. All three API tokens belong in the root `.env`. Values with the `NEXT_PUBLIC_` prefix are public.
+To customize the browser title, copy `frontend/.env.example` to `frontend/.env.local` and set `NEXT_PUBLIC_DASHBOARD_NAME`. Restart development or rebuild production after changing it. Both API tokens belong in the root `.env`. Values with the `NEXT_PUBLIC_` prefix are public.

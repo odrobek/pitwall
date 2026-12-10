@@ -9,9 +9,9 @@ const time = ms => ms ? `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFix
 const trackName = lap => tracks[lap.track_id] ?? "Unknown track";
 const delta = ms => ms == null ? "—" : `${ms < 0 ? "−" : "+"}${(Math.abs(ms) / 1000).toFixed(3)} s`;
 
-async function get(url, signal, token) {
-  const response = await fetch(url, { signal, headers: { Authorization: `Bearer ${token}` } });
-  if (!response.ok) throw new Error(response.status === 401 ? "Invalid dashboard token" : "API unavailable");
+async function get(url, signal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error("API unavailable");
   return response.json();
 }
 
@@ -92,42 +92,30 @@ function CarData({ lap }) {
 
 export default function Dashboard({ dashboardName }) {
   const [events, setEvents] = useState([]);
-  const [status, setStatus] = useState("Locked");
-  const [token, setToken] = useState("");
+  const [status, setStatus] = useState("Connecting");
   const [session, setSession] = useState("");
   const [lapNumber, setLapNumber] = useState(null);
   const [traces, setTraces] = useState(() => new Map());
 
   useEffect(() => {
-    setToken(sessionStorage.getItem("pitwall.dashboard.token") ?? "");
-  }, []);
-
-  useEffect(() => {
-    if (!token) return;
     const controller = new AbortController();
     let timer;
     async function refresh() {
       try {
-        const data = await get("/api/laps", AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), token);
+        const data = await get("/api/laps", AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
         if (controller.signal.aborted) return;
         setEvents(data.laps.filter(e => e.session_uid !== "0"));
         setStatus("Connected");
       } catch (error) {
         if (controller.signal.aborted) return;
         setStatus(error.message);
-        if (error.message === "Invalid dashboard token") {
-          sessionStorage.removeItem("pitwall.dashboard.token");
-          setEvents([]);
-          setTraces(new Map());
-          setToken("");
-        }
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(refresh, 2000);
       }
     }
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [token]);
+  }, []);
 
   const sessions = new Map();
   for (const event of events) {
@@ -150,7 +138,7 @@ export default function Dashboard({ dashboardName }) {
   const hasCachedTrace = Boolean(trace && !trace.error);
 
   useEffect(() => {
-    if (!token || !traceUrl || hasCachedTrace) return;
+    if (!traceUrl || hasCachedTrace) return;
     const controller = new AbortController();
     function saveTrace(result) {
       if (controller.signal.aborted) return;
@@ -162,28 +150,11 @@ export default function Dashboard({ dashboardName }) {
         return next;
       });
     }
-    get(traceUrl, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), token)
+    get(traceUrl, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
       .then(data => saveTrace({ samples: data.trace }))
       .catch(() => saveTrace({ error: true }));
     return () => controller.abort();
-  }, [selectedId, traceUrl, hasCachedTrace, token]);
-
-  if (!token) return <main>
-    <h1>{dashboardName}</h1>
-    <form className="unlock" onSubmit={event => {
-      event.preventDefault();
-      const value = new FormData(event.currentTarget).get("token").trim();
-      if (!value) return;
-      sessionStorage.setItem("pitwall.dashboard.token", value);
-      setStatus("Connecting");
-      setToken(value);
-    }}>
-      <label htmlFor="dashboard-token">Dashboard token</label>
-      <input id="dashboard-token" name="token" type="password" required />
-      <button type="submit">Unlock</button>
-      <span role="status">{status === "Locked" ? "" : status}</span>
-    </form>
-  </main>;
+  }, [selectedId, traceUrl, hasCachedTrace]);
 
   return <>
     <header>

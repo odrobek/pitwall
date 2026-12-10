@@ -83,6 +83,3 @@ html { scrollbar-gutter: stable; }
 .readout { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .readout .metric strong { line-height: 1.25; min-height: 1.25em; }
 .readout .skeleton { vertical-align: middle; }
-
-.unlock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.unlock input { background: var(--panel); color: inherit; border: 1px solid var(--line); padding: 6px; }
