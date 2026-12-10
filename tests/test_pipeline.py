@@ -276,6 +276,25 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(events[2]["lap"]["lap_time_ms"], 88000)
         self.assertEqual(events[2]["lap"]["sectors_ms"], [28000, 31000, 29000])
 
+    def test_participants_packet_sets_in_game_driver_name(self):
+        participants = bytearray(1470)
+        struct.pack_into("<HBBBBBQfIIBB", participants, 0, 2026, 25, 1, 0, 1, 4,
+                         300, 1.0, 1, 1, 5, 255)
+        participants[29] = 24
+        o = 30 + 5 * 60 + 10
+        participants[o:o + 9] = b"Hamilton\x00"
+        self.processor.process(participants)
+
+        history = bytearray(1460)
+        struct.pack_into("<HBBBBBQfIIBB", history, 0, 2026, 25, 1, 0, 1, 11,
+                         300, 90.0, 2, 2, 5, 255)
+        history[29:31] = bytes((5, 1))
+        struct.pack_into("<I", history, 36, 89500)
+        self.processor.process(history)
+
+        event, = self.pending()
+        self.assertEqual(event["lap"]["driver"], "Hamilton")
+
 
 if __name__ == "__main__":
     unittest.main()
