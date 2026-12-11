@@ -6,6 +6,7 @@ services:
     environment:
       PITWALL_TOKEN: ${PITWALL_TOKEN:?Set PITWALL_TOKEN}
       PITWALL_ADMIN_TOKEN: ${PITWALL_ADMIN_TOKEN:?Set PITWALL_ADMIN_TOKEN}
+      PITWALL_METRICS_TOKEN: ${PITWALL_METRICS_TOKEN:-}
     volumes:
       - pitwall-data:/data
     restart: unless-stopped

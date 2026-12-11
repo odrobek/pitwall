@@ -1,8 +1,12 @@
 # Pitwall
 
-F1 25 telemetry capture on your Windows game PC, with completed-lap review on your MacBook. Swofty can remain running. This slice runs as a separate process; it does not install a Swofty addon.
+Pitwall records F1 25 telemetry on a Windows game PC and displays lap data in a browser. A Python collector sends lap events to a Next.js API. Each process owns a SQLite database. The API and dashboard run locally or in a Docker container on Render.
 
-The collector saves player telemetry locally. Add `--record-raw` to save all incoming UDP packets for debugging. It sends lap time, sectors, validity, driver label, track/session IDs, sample count, top speed, and a sampled speed trace to the Mac. The dashboard updates every two seconds. An offline Mac does not stop recording: events remain in a SQLite outbox and retry in order.
+The dashboard shows lap and sector times, speed, throttle, brake, fuel remaining, and tyre wear. The collector stores events during a network outage and retries delivery.
+
+- [Architecture](docs/architecture.md)
+
+The collector saves player telemetry locally. Add `--record-raw` to save all incoming UDP packets for debugging. It sends lap time, sectors, validity, driver label, track/session IDs, sample count, top speed, and a sampled speed trace to the API. The dashboard updates every two seconds. An unavailable API does not stop recording: events remain in a SQLite outbox and retry in order.
 
 Use [uv](https://docs.astral.sh/uv/getting-started/installation/) for the Windows collector. It requires Python 3.11 or later. From the repository root on Windows, run:
 
@@ -24,14 +28,14 @@ npm run build
 npm run start
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.144`. Replace it with your Mac’s address.
+Open [http://localhost:8000](http://localhost:8000). Find the Mac's Wi-Fi IPv4 address in System Settings → Wi-Fi → Details → TCP/IP. The examples below use `192.168.1.20`. Replace it with the API host address.
 
 ## 2. Start the Windows collector
 
 Clone this repository onto the gaming PC. In PowerShell, from its root:
 
 ```powershell
-uv run --env-file .env pitwall-collector --server http://192.168.1.144:8000 --driver "Olek"
+uv run --env-file .env pitwall-collector --server http://192.168.1.20:8000 --driver "Driver"
 ```
 
 The default UDP listener is `127.0.0.1:20778`. Keep this terminal open alongside Swofty and F1 25. Use Ctrl+C to stop. Start it from the same directory each time so it reuses `data/collector` and its persistent collector identity.
@@ -51,21 +55,21 @@ In Settings → UDP Telemetry Settings:
 
 Complete a practice lap. The collector should log `Queued lap` and then `Delivered event`. The dashboard should show its time and sectors. A lap captured after recording started partway through it has a partial trace. Earlier laps recovered from session history can have no telemetry samples.
 
-EA's [F1 25 and 2026 Season Pack UDP specifications](https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-2026-season-pack-udp-specification/12187347) defines the packet layouts and telemetry settings used here.
+EA's [F1 25 and 2026 Season Pack UDP specifications](https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-2026-season-pack-udp-specification/12187347) define the packet layouts and telemetry settings used here.
 
 ### Coexistence with Swofty and other telemetry tools
 
-Pitwall does not modify Swofty, its files, or its settings. Whether your Swofty setup consumes UDP must be checked on the gaming PC. If no existing tool uses UDP, use the settings above.
+Pitwall does not modify Swofty, its files, or its settings. Check whether the installed Swofty configuration consumes UDP. If no existing tool uses UDP, use the settings above.
 
 If an existing tool listens on `20777`, keep that tool on its port. Send the game's output to Pitwall on `20778` and forward an unchanged copy to that tool:
 
 ```powershell
-uv run --env-file .env pitwall-collector --server http://192.168.1.20:8000 --driver "Alex" --forward 127.0.0.1:20777
+uv run --env-file .env pitwall-collector --server http://192.168.1.20:8000 --driver "Driver" --forward 127.0.0.1:20777
 ```
 
 Forwarding preserves the original UDP format. Each receiving tool must support the format selected in the game.
 
-`--forward` can be repeated for more destinations. Do not point it back to Pitwall. Stop the collector only after you no longer need forwarded telemetry; forwarding requires it to be running. Do not start two listeners on the same UDP port.
+`--forward` can be repeated for more destinations. Do not point it back to Pitwall. Stop the collector after forwarded telemetry is no longer needed; forwarding requires it to be running. Do not start two listeners on the same UDP port.
 
 ## Try the complete path without F1 25
 
@@ -89,11 +93,11 @@ To check recovery: stop the dashboard, run the demo again, confirm queued events
 
 | Location | Contents |
 | --- | --- |
-| `data/collector/*.pwr` | Optional raw recordings (`--record-raw`), including packet types not decoded by this slice |
+| `data/collector/*.pwr` | Optional raw recordings (`--record-raw`), including packet types not decoded by the collector |
 | `data/collector/capture.sqlite3` | Matched telemetry frames, lap snapshots, stable collector ID, delivery queue |
 | `data/server/dashboard.sqlite3` | Received laps, traces, event receipts, endpoint usage counts |
 
-Keep the collector database when restarting so undelivered laps can retry. Files grow while you drive; this slice does not delete recordings automatically. Back up SQLite files only after stopping the relevant process, or use SQLite's backup API.
+Keep the collector database when restarting so undelivered laps can retry. Files grow while you drive; recordings are not deleted automatically. Back up SQLite files only after stopping the relevant process, or use SQLite's backup API.
 
 For raw replay into a running collector, use a **different collector data directory** from the original capture so the replay has its own identity:
 
@@ -132,7 +136,7 @@ The Mac service can also run in Docker. The Windows UDP collector remains a nati
 docker compose up --build
 ```
 
-Set both token environment variables before running Compose. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` if you want to keep laps.
+Compose reads the collector and admin tokens from the root `.env` file. The `pitwall-data` volume preserves server data between container restarts. Do not use `docker compose down -v` when stored laps must be retained.
 
 ```bash
 uv run python -m unittest discover -s tests -v
@@ -169,13 +173,13 @@ Allow at least two scrapes before querying a rate. Server-side duration covers t
 ## Current scope
 
 - Player car only; UDP formats 2025 and 2026 / packet version 1. Other formats can be captured with `--record-raw`.
-- Lap timing comes from session history, including the final lap. UDP loss can delay an update until the next history packet. If every completed-history update is lost before exiting, that lap cannot be reconstructed by this slice.
+- Session history supplies completed-lap timing. A finished-status lap packet provides a final-lap fallback when history is missing. Later history can update the result. UDP packet loss can still leave incomplete data.
 - Telemetry is joined by exact overall frame ID. Missing pairs reduce the captured sample count. Uploaded traces retain at most 600 points; full matched samples remain on the PC.
 - Explicit flashbacks and a backward lap-packet session clock trigger corrections. Detection requires the collector to be running. Replay uses a separate data directory.
-- `--driver` labels captures; profile management, comparisons, coaching, an in-game addon, Kafka, and cloud deployment are later work.
-- The native Windows/game/Swofty setup and two-device Wi-Fi path still need a real driving session. Synthetic tests do not establish compatibility with a particular mod configuration.
+- `--driver` labels captures; profile management, comparisons, coaching, an in-game addon, and Kafka are not implemented.
+- A five-lap Imola race was captured from the Windows game and reviewed through the Mac API. Automated tests use synthetic packets; compatibility with other mod configurations requires a separate check.
 
-See [docs/architecture.md](docs/architecture.md) for service boundaries and the next acceptance check.
+See [docs/architecture.md](docs/architecture.md) for service boundaries and the driving acceptance procedure.
 
 ## Dashboard development
 
@@ -189,3 +193,19 @@ npm run dev
 Open [http://localhost:8000](http://localhost:8000). The dashboard and API share port 8000 in development and production. For production, run `npm run build` before `npm run start`. Run `npm test` after building to test the production app.
 
 To customize the browser title, copy `frontend/.env.example` to `frontend/.env.local` and set `NEXT_PUBLIC_DASHBOARD_NAME`. Restart development or rebuild production after changing it. Both API tokens belong in the root `.env`. Values with the `NEXT_PUBLIC_` prefix are public.
+
+## API examples
+
+Read captured laps:
+
+```bash
+curl http://localhost:8000/api/laps
+```
+
+Use the returned `collector_id`, `session_uid`, `car_index`, and lap number to request a trace:
+
+```bash
+curl 'http://localhost:8000/api/trace?collector=COLLECTOR_ID&session=SESSION_UID&car=0&lap=1'
+```
+
+A read returns HTTP 200. Invalid trace parameters return 400; an absent lap returns 404. Protected endpoints return 401 for a missing or incorrect token. `pitwall-demo` and the collector provide a complete write example: the demo emits UDP, and the collector posts lap events to `/api/events`. An accepted write returns the event ID and an `applied` flag; retrying the same event returns `applied: false`.
