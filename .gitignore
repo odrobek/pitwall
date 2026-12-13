@@ -17,3 +17,6 @@ data/
 
 .env.local
 .env.*.local
+
+images/
+report.md

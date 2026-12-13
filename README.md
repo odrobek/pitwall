@@ -170,17 +170,6 @@ sum by (route, status) (rate(pitwall_http_request_duration_seconds_count{route!=
 
 Allow at least two scrapes before querying a rate. Server-side duration covers the API handler and its usage write. The cloud load test measures the request from the client, including network time.
 
-## Current scope
-
-- Player car only; UDP formats 2025 and 2026 / packet version 1. Other formats can be captured with `--record-raw`.
-- Session history supplies completed-lap timing. A finished-status lap packet provides a final-lap fallback when history is missing. Later history can update the result. UDP packet loss can still leave incomplete data.
-- Telemetry is joined by exact overall frame ID. Missing pairs reduce the captured sample count. Uploaded traces retain at most 600 points; full matched samples remain on the PC.
-- Explicit flashbacks and a backward lap-packet session clock trigger corrections. Detection requires the collector to be running. Replay uses a separate data directory.
-- `--driver` labels captures; profile management, comparisons, coaching, an in-game addon, and Kafka are not implemented.
-- A five-lap Imola race was captured from the Windows game and reviewed through the Mac API. Automated tests use synthetic packets; compatibility with other mod configurations requires a separate check.
-
-See [docs/architecture.md](docs/architecture.md) for service boundaries and the driving acceptance procedure.
-
 ## Dashboard development
 
 The Next.js pages and API routes are in `frontend/app/`. Start the Mac app with live editing:
